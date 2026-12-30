@@ -1,0 +1,265 @@
+# What can be written in the path of an `import`: the modules and directories below what is
+# there already, or what a module declares.
+#
+# Nothing is loaded for it. One directory is listed for each name, from the top, and only what
+# the list above has is looked at. The files that are open in the editor are there as well, and
+# they are not asked for on disk.
+
+import diag.types as diag_types;
+import lexer.cursor;
+import lexer.token.lookup_keyword;
+import loader.disk.ProjectDisk;
+import loader.provider;
+import loader.provider.EntryKind;
+import lsp.completion_items as items;
+import lsp.completion_items.Candidates;
+import lsp.completion_items.Detail;
+import lsp.kinds;
+import parser.mod as parser_mod;
+import sema.query_notes;
+import sema.std_items.StdItemKind;
+import sema.std_items.StdTable;
+import stdsrc.mod as stdsrc_mod;
+import stdsrc.mod.StdSources;
+import support.path as path_util;
+
+# The most bytes of a module that is read for what it declares.
+pub const MAX_MODULE: int = 4194304;
+
+const SUFFIX: str = ".ty";
+
+# A directory in which something can be imported from.
+pub struct Level {
+    dir: str
+    # The same without links.
+    key: str
+    # Whether it was seen on disk. If not, there are only open files in it.
+    is_on_disk: bool
+}
+
+# One name in a directory.
+pub struct Entry {
+    kind: EntryKind
+    is_on_disk: bool
+}
+
+# The files that an `import` can lead to.
+pub struct Files {
+    disk: ProjectDisk
+    # The open ones, by the path without links.
+    opened: dict<str, str>
+    # The file that the `import` is in, by the same.
+    own: str
+    std_sources: StdSources
+}
+
+# Whether `name` can stand in the path of an `import`.
+fn is_segment(name: str) -> bool {
+    let raw = name.encode();
+    if len(raw) == 0 or not cursor.is_ident_start(raw[0]) {
+        return False;
+    }
+    for b in raw {
+        if not cursor.is_ident_continue(b) {
+            return False;
+        }
+    }
+    return lookup_keyword(name) is None and stdsrc_mod.invalid_import_segment_reason(name) is None;
+}
+
+fn stem_of(name: str) -> str | None {
+    return if name.endswith(SUFFIX) { name[:len(name) - len(SUFFIX)] } else { None };
+}
+
+pub struct Search {
+    files: Files
+    found: Candidates
+    # Whether the disk did not say all of what is in the last directory.
+    is_partial: bool
+}
+
+impl Search {
+    # What is directly in `level`, and whether there may be more.
+    pub fn entries(self, level: Level) -> dict<str, Entry> {
+        let entries: dict<str, Entry> = {};
+        self.is_partial = False;
+        if level.is_on_disk {
+            let notes = len(self.files.disk.notes);
+            let listed = self.files.disk.list(level.dir);
+            if listed is Err {
+                self.is_partial = True;
+            } else {
+                for entry in listed {
+                    let kind = if entry.kind == "D" { EntryKind.Dir } else { EntryKind.File };
+                    entries[entry.name] = Entry(kind=kind, is_on_disk=True);
+                }
+            }
+            if len(self.files.disk.notes) > notes {
+                self.is_partial = True;
+            }
+        }
+        for entry in provider.entries_below(self.files.opened, level.key) {
+            if entry.name not in entries {
+                entries[entry.name] = Entry(kind=entry.kind, is_on_disk=False);
+            }
+        }
+        return entries;
+    }
+
+    # What is at `name` in `level`, without links, or `None` if that is not to be read.
+    fn key_at(self, level: Level, name: str, entry: Entry) -> str | None {
+        if not entry.is_on_disk {
+            return path_util.join(level.key, name);
+        }
+        let key = self.files.disk.key_of(path_util.join(level.dir, name));
+        if key is Err {
+            self.found.is_incomplete = True;
+            return None;
+        }
+        return key;
+    }
+
+    fn level_at(self, level: Level, name: str, entry: Entry) -> Level | None {
+        let key = self.key_at(level, name, entry);
+        if key is None {
+            return None;
+        }
+        return Level(dir=path_util.join(level.dir, name), key=key, is_on_disk=entry.is_on_disk);
+    }
+
+    # The modules and directories that are in `level`.
+    fn list_level(self, level: Level) {
+        let entries = self.entries(level);
+        self.found.is_incomplete = self.found.is_incomplete or self.is_partial;
+        for name in entries {
+            let stem = stem_of(name);
+            if stem is None or entries[name].kind != EntryKind.File {
+                continue;
+            }
+            if stem is not None {
+                if is_segment(stem) and path_util.join(level.key, name) != self.files.own {
+                    self.found.add(items.DECLARED, stem, kinds.ITEM_MODULE, Detail.Nothing);
+                }
+            }
+        }
+        for name in entries {
+            if is_segment(name) and entries[name].kind == EntryKind.Dir {
+                self.found.add(items.DECLARED, name, kinds.ITEM_FOLDER, Detail.Nothing);
+            }
+        }
+    }
+
+    # What the module `name` of `level` declares.
+    fn list_module(self, level: Level, name: str, entry: Entry) {
+        let key = self.key_at(level, name, entry);
+        if key is None {
+            return;
+        }
+        if key == self.files.own {
+            return;
+        }
+        let mut text = self.files.opened.get(key);
+        if text is None and entry.is_on_disk {
+            let read = self.files.disk.read_at_most(path_util.join(level.dir, name), MAX_MODULE);
+            text = if read is Err { None } else { read };
+        }
+        self.list_text(text);
+    }
+
+    fn list_text(self, text: str | None) {
+        if text is None {
+            self.found.is_incomplete = True;
+            return;
+        }
+        if text.byte_len() > MAX_MODULE {
+            self.found.is_incomplete = True;
+            return;
+        }
+        let source = len(self.found.sources);
+        self.found.sources.append(text);
+        # With a syntax error there may be less than what is meant.
+        let module = parser_mod.parse_module(0, text, diag_types.DiagnosticBag.new());
+        for item in module.items {
+            if items.is_public(item) {
+                self.found.add_item(item, source);
+            }
+        }
+    }
+
+    fn walk(self, start: str, base: list<str>) {
+        let key = self.files.disk.key_of(start);
+        if key is Err {
+            self.found.is_incomplete = True;
+            return;
+        }
+        let mut level = Level(dir=start, key=key, is_on_disk=True);
+        for i in range(len(base)) {
+            let entries = self.entries(level);
+            let (dir, file) = (entries.get(base[i]), entries.get(base[i] + SUFFIX));
+            if dir is None and file is None and self.is_partial {
+                self.found.is_incomplete = True;
+            }
+            if file is not None {
+                if i == len(base) - 1 and file.kind == EntryKind.File {
+                    self.list_module(level, base[i] + SUFFIX, file);
+                }
+            }
+            if dir is None {
+                return;
+            }
+            if dir.kind != EntryKind.Dir {
+                return;
+            }
+            let next = self.level_at(level, base[i], dir);
+            if next is None {
+                return;
+            }
+            level = next;
+        }
+        self.list_level(level);
+    }
+
+    # What is below the module `path` of the standard library, or in it.
+    fn list_std(self, path: str) {
+        let table = StdTable.new();
+        let sources = self.files.std_sources;
+        let source = sources.find(path);
+        if source is not None {
+            self.list_text(source.source);
+        }
+        for item in table.items {
+            if item.module == path {
+                match item.kind {
+                    StdItemKind.Fn(func) => {
+                        let detail = Detail.Text(query_notes.std_signature(func, item.name, 0));
+                        self.found.add(items.DECLARED, item.name, kinds.ITEM_FUNCTION, detail);
+                    }
+                    StdItemKind.Type(_) => {
+                        self.found.add(items.DECLARED, item.name, kinds.ITEM_STRUCT, Detail.Nothing);
+                    }
+                }
+            }
+        }
+        let depth = len(path.split("."));
+        for module in table.modules + [module.path for module in sources.modules] {
+            if module.startswith(path + ".") {
+                self.found.add(items.DECLARED, module.split(".")[depth], kinds.ITEM_MODULE, Detail.Nothing);
+            }
+        }
+    }
+}
+
+# Adds what can come after the names `base` to `found`. The first of them is looked for in the
+# directory `start`, or nowhere for a document that is no file.
+pub fn complete(found: Candidates, files: Files, start: str | None, base: list<str>) {
+    let search = Search(files=files, found=found, is_partial=False);
+    if len(base) == 0 {
+        found.add(items.DECLARED, "std", kinds.ITEM_MODULE, Detail.Nothing);
+    } else if base[0] == "std" {
+        search.list_std(".".join(base));
+        return;
+    }
+    if start is not None {
+        search.walk(start, base);
+    }
+}

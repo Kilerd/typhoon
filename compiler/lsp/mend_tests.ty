@@ -1,0 +1,262 @@
+# Self-tests of making a declaration that somebody is just writing into one that can be parsed,
+# `lsp.completion_mend`.
+
+import diag.types as diag_types;
+import lsp.completion_mend as mending;
+import lsp.completion_mend.Mended;
+import lsp.completion_mend.Usage;
+import lsp.completion_tests_support.NAME;
+import lsp.completion_tests_support.cursor_in;
+import lsp.completion_tests_support.shown;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import lsp.tests_support.fail;
+import parser.mod as parser_mod;
+
+fn mended(marked: str) -> Mended | None {
+    let c = cursor_in(marked);
+    if c is None {
+        fail(f"{repr(marked)} has no name at the cursor");
+        return None;
+    }
+    return mending.mend(c);
+}
+
+# What the declaration was made into, and what is known about it.
+fn show(marked: str) -> str {
+    let found = mended(marked);
+    if found is None {
+        return "nothing";
+    }
+    let raw = found.source.encode();
+    let there = raw[found.at:found.at + NAME.byte_len()].decode_lossy();
+    check_text(there, NAME, f"the name in {repr(found.source)}");
+    let how = if found.is_cut { "cut " } else { "" };
+    return f"{how}{found.used.name.lower()} {shown(found.source)}";
+}
+
+fn check(marked: str, expected: str) {
+    check_text(show(marked), expected, f"{repr(marked)}");
+}
+
+# Nothing after the name is left out.
+fn test_kept() {
+    check("fn f() { foo.█ }", "read fn f() { foo.█ }");
+    check("fn f() { foo.█(x); }", "call fn f() { foo.█(x); }");
+    check("fn f() { if foo.█ { 1; } }", "read fn f() { if foo.█ { 1; } }");
+    check("fn f() { if let █ = v { } }", "store fn f() { if let █ = v { } }");
+    check("fn f() {\n    let x = bar(foo.█)\n    x;\n}", "read fn f() {/    let x = bar(foo.█);/    x;/}");
+    check("fn f() {\n    let x: geo.█\n    x;\n}", "read fn f() {/    let x: geo.█;/    x;/}");
+    check(
+        "fn f() {\n    match s {\n        Shape.Dot => foo.█\n        _ => 1,\n    }\n}",
+        "read fn f() {/    match s {/        Shape.Dot => foo.█,/        _ => 1,/    }/}",
+    );
+    check("fn f() {\n    if foo.█\n    x;\n}", "read fn f() {/    if foo.█ {}/    x;/}");
+    check("fn f() {\n    for x in foo.█\n    x;\n}", "read fn f() {/    for x in foo.█ {}/    x;/}");
+    check("fn f() -> █", "read fn f() -> █ {}");
+    check("impl █", "read impl █ {}");
+    check(
+        "fn f() {\n    match foo.█\n    x;\n}",
+        "read fn f() {/    match foo.█ { _ => {} }/    x;/}",
+    );
+    check(
+        "fn f() {\n    match c {\n        Color.█\n        _ => {}\n    }\n}",
+        "read fn f() {/    match c {/        Color.█ => {}/        _ => {}/    }/}",
+    );
+    check("const N: geo.█", "read const N: geo.█ = 0;");
+    check("fn f() { print(f\"{foo.█}\") }", "read fn f() { print(f\"{foo.█}\") }");
+    check("fn f() {\n    print(f\"{foo.█}\") # a\n    x;\n}", "read fn f() {/    print(f\"{foo.█}\"); # a/    x;/}");
+    # The next line is no part of the name.
+    check("fn f() {\n    foo.b█\n    bar();\n}", "read fn f() {/    foo.█;/    bar();/}");
+    # A method is parsed in a block of its kind.
+    check("impl Foo {\n    fn f(self) { self.█ }\n}", "read impl A {/fn f(self) { self.█ }/}");
+    check("trait T {\n    fn f(self) -> █\n}", "read trait A {/fn f(self) -> █;/}");
+    check("extern libc {\n    fn f(a: █);\n}", "read extern A {/fn f(a: █);/}");
+    # What comes after the declaration in the same line does not matter.
+    check("fn f() { foo.█ } 1", "read fn f() { foo.█ }");
+}
+
+# Whether nothing had to be put there.
+fn test_plain() {
+    for one in [
+        ("fn f() { foo.█ }", True),
+        ("fn f() {\n    foo.█\n    bar();\n}", False),
+        ("fn f() { bar(foo.█", False),
+        ("fn f() { let x = foo.█ }", False),
+    ] {
+        let (marked, expected) = one;
+        let found = mended(marked);
+        if found is not None {
+            check_true(found.is_plain == expected, f"whether {repr(marked)} is as it was");
+        }
+    }
+}
+
+# What comes after the name is left out.
+fn test_cut() {
+    check("fn f() { if a { bar(1, foo.█", "cut read fn f() { if a { bar(1, foo.█) } }");
+    check("fn f() { let x = foo.█ }", "cut read fn f() { let x = foo.█; }");
+    check("fn f() { if foo.█ }", "cut read fn f() { if foo.█ {} }");
+    check("fn f() { match foo.█ }", "cut read fn f() { match foo.█ { _ => {} } }");
+    check("fn f() { match c { Color.█ }", "cut read fn f() { match c { Color.█ => {} } }");
+    check("fn f() { let x = if foo.█ }", "cut read fn f() { let x = if foo.█ {} else {}; }");
+    check("fn f() { return if foo.█ }", "cut read fn f() { return if foo.█ {} else {}; }");
+    check("fn f() { let x = match foo.█ }", "cut read fn f() { let x = match foo.█ { _ => {} }; }");
+    check("fn f(a: geo.█", "cut read fn f(a: geo.█) {}");
+    check("fn f() { let a = [1, foo.█", "cut read fn f() { let a = [1, foo.█]; }");
+    check("fn f() { let a = {\"a\": foo.█", "cut read fn f() { let a = {\"a\": foo.█ }; }");
+    check("fn f() { print(f\"{foo.█}\"", "cut read fn f() { print(f\"{foo.█}\") }");
+    check("const N: geo.█ x", "cut read const N: geo.█ = 0;");
+    check("struct S { x: █", "cut read struct S { x: █ }");
+    check("const N: A = {1: foo.█", "cut read const N: A = {1: foo.█ };");
+    check("fn f() { return foo.█ } 1", "cut read fn f() { return foo.█; }");
+    # Nothing that is put there closes a `<`.
+    check("fn f<T: geo.█", "nothing");
+    # Something is wrong before the name.
+    check("fn f() { let = 1; foo.█ }", "nothing");
+    check("fn f() { a b; foo.█ }", "nothing");
+    check("fn f(a) { foo.█ }", "nothing");
+    check("impl Foo {\n    █\n}", "nothing");
+}
+
+# The variable of a comprehension is not left out.
+fn test_clauses() {
+    for marked in [
+        "fn f() { [foo.█ for foo in items",
+        "fn f() { [a.█\n b() for a in xs]",
+        "fn f() { let ys = [if flag { 1 } else { a.█; 2 } for a in xs",
+        "fn f() { let ys = [a.█ + if flag { x; 1 } else { 2 } for a in xs",
+        "fn f() { let ys = {if flag { 1 } else { a.█; 2 } for a in xs",
+        "fn f() { let ys = {1: if flag { 1 } else { a.█; 2 } for a in xs",
+        "fn f() { g([(foo.█, 1) for foo in items, 2",
+        "fn f() { g([(foo.█ ] for x in y",
+        "fn f() { {foo.█ for foo in items",
+        "fn f() { [foo.█ + if a { 1; 2 } else { 3 } for foo in items",
+    ] {
+        check(marked, "nothing");
+    }
+    # Here it is a statement, though the one before is not over yet.
+    check("fn f() {\n    a.█\n    for x in y { let z = (\n}", "cut read fn f() {/    a.█ }");
+    check("impl A { fn f() { a.█\n    for x in y { let z = (\n}", "cut read impl A { fn f() { a.█ } }");
+    check("fn f() { g([(foo.█ ]); for x in y { let y = ( }", "cut read fn f() { g([(foo.█)]) }");
+    check("fn f() { a.█; for x in xs { let y = ( }", "cut read fn f() { a.█ }");
+    check("fn f() { g(a.█; for x in xs { let y = ( }", "cut read fn f() { g(a.█) }");
+}
+
+# How the name is used, when what comes after it is left out.
+fn test_usage() {
+    let uses = [
+        ("s.█(); let y = (", "call"),
+        ("s.█(1", "call"),
+        ("s.█\n(1); let y = (", "read"),
+        ("s.█ = 1; let y = (", "store"),
+        ("s.█ += 1; let y = (", "store"),
+        ("s.█\n = 1; let y = (", "store"),
+        ("s.█ == 1; let y = (", "read"),
+        ("s.█.x = 1; let y = (", "read"),
+        # One of several that something is assigned to.
+        ("s.█, y = 1, 2; let y = (", "unclear"),
+        ("(s.█, y) = pair; let y = (", "unclear"),
+        ("(a, (s.█, y)), z = t; let y = (", "unclear"),
+        ("(s.█) = 1; let y = (", "unclear"),
+        ("(s.█) += 1; let y = (", "unclear"),
+        ("s.█, xs[a = 1; let y = (", "unclear"),
+        ("s.█, y); let y = (", "unclear"),
+        ("s.█, y\nconst N: int = 1;", "read"),
+        ("s.█, g(x=1); let y = (", "read"),
+        ("(s.█, xs[1); let y = (", "read"),
+        ("g((s.█), y=1); let y = (", "read"),
+        ("g(s.█, y); let y = (", "read"),
+        ("g(s.█, y=1); let y = (", "read"),
+        ("g(s.█, y=1", "read"),
+        ("g(1)(s.█, y=1", "read"),
+        ("xs[1](s.█, y=1", "read"),
+        ("[s.█, y", "read"),
+        ("let t = (s.█, y); let y = (", "read"),
+        ("let t = (s.█, y", "read"),
+        ("let t = (s.█)\n(1); let y = (", "read"),
+        # It is called when the brackets are over.
+        ("(s.█)(); let y = (", "unclear"),
+        ("((s.█))(1); let y = (", "unclear"),
+        ("let q = 3 > (s.█)(); let y = (", "unclear"),
+        ("let q = 9 >> (s.█)(); let y = (", "unclear"),
+        ("let q = a < (s.█)(); let y = (", "unclear"),
+        ("return (s.█)(); let y = (", "unclear"),
+        ("let q = 3 > (s.█); let y = (", "read"),
+        ("g<int>(s.█, y); let y = (", "read"),
+        ("g<list<int>>(s.█, y); let y = (", "read"),
+        ("g<int>(s.█, y=1", "unclear"),
+        ("s.█<int>(1); let y = (", "unclear"),
+        ("s.█<int>\n(1); let y = (", "read"),
+        ("s.█ < 1; let y = (", "read"),
+        ("s.█ < a > b; let y = (", "read"),
+        # An interpolation is over in any case.
+        ("print(f\"{s.█}\", y=1", "read"),
+        ("print(f\"{g(s.█, y=1)}\", y=1", "read"),
+        ("print(f\"{(s.█)()}\", y=1", "unclear"),
+        ("print(f\"{(s.█, y)}\", y=1", "read"),
+    ];
+    for use in uses {
+        let (marked, expected) = use;
+        let found = mended("fn f() { " + marked);
+        if found is None {
+            fail(f"{marked} cannot be mended");
+            return;
+        }
+        check_true(found.is_cut, f"{marked} is cut");
+        check_text(found.used.name.lower(), expected, f"the use in {marked}");
+    }
+    check("fn f() { xs[0], s.█ = 1, 2; let y = (", "nothing");
+    let whole = mended("fn f() { s.█, y = 1, 2; }");
+    check_true(whole is not None, "a statement that is whole");
+}
+
+# The file has no error where it had none before, and everything else stays where it was.
+fn test_file() {
+    let before = "import a.b;\n\nfn g() { é(); }\n\nimpl Foo {\n    # é\n    fn f(self) {\n        self.";
+    let after = "\n    }\n}\n\nfn h() {}\n";
+    let found = mended(before + "x█" + after);
+    if found is None {
+        fail("a method in a file cannot be mended");
+        return;
+    }
+    check_text(found.head, before, "what is before the name");
+    check_text(found.tail, after, "what is after the name");
+    let cut = mended("fn f() { let a = [1, 2; g(foo.█ + 1 # é\n}\n\nfn h() {}\n");
+    check_true(cut is None, "a bracket is missing before the name");
+    let other = mended("fn f() {\n    g(foo.█ + 1 # é\n}\n# é\nfn h() {}\n");
+    if other is None {
+        fail("a call without its bracket cannot be mended");
+        return;
+    }
+    check_text(other.tail, ") }\n# é\nfn h() {}\n", "what is left after the name");
+    let diags = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_module(0, other.head + NAME + other.tail, diags);
+    check_int(diags.len(), 0, "errors in the file");
+}
+
+fn test_limits() {
+    let deep = mended("fn f() { " + "".join(["{ let a = 1; " for _ in range(30)]) + "x.█");
+    check_true(deep is None, "a file with blocks where none can be");
+    let found = mended("fn f() { " + "".join(["if a { let b = " for _ in range(60)]) + "x.█");
+    check_true(found is None, "more gaps than attempts");
+    let comment = "".join(["# a comment\n" for _ in range(50000)]);
+    let long = mended(f"fn f() {{\n{comment}{comment}let x = x.█ \n}}");
+    if long is None {
+        fail("a long function cannot be mended");
+        return;
+    }
+    check_int(long.parses, 2, "attempts for a long function");
+    check_true(mended(f"fn f() {{\n{comment}{comment}match x {{ a => x.█ + }}") is None, "too many bytes");
+}
+
+pub fn run() {
+    test_kept();
+    test_plain();
+    test_cut();
+    test_clauses();
+    test_usage();
+    test_file();
+    test_limits();
+}

@@ -14,11 +14,13 @@ import loader.provider.MemoryProvider;
 import loader.provider.SourceProvider;
 import sema.builtin_members;
 import sema.builtin_members.Builtin;
+import sema.exprs_names;
 import sema.mod_imports.ImportMode;
 import sema.mod_tests_support as tests;
 import sema.pipeline;
 import sema.pipeline.CheckOptions;
 import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
 import stdsrc.mod.StdSources;
 
 # What has something, with the type of a `v` that has it, and what the letters in the
@@ -275,10 +277,36 @@ fn test_nothing_else() {
     tests.check_lines(wrong, [], "names that the checker knows");
 }
 
+# The names of functions and types are the same as those of the checker. `words` has all that
+# it could know.
+fn test_names(words: list<str>) {
+    let mut names = builtin_members.functions();
+    for name in names {
+        tests.check_true(exprs_names.is_builtin(name), f"`{name}` is a function");
+    }
+    let types = builtin_members.types() + builtin_members.types_of_c() + builtin_members.types_to_come();
+    for name in types {
+        let is_type = types_defs.is_builtin_type(name) or name == "Result";
+        tests.check_true(is_type, f"`{name}` is a type");
+    }
+    for word in words {
+        let is_function = exprs_names.is_builtin(word);
+        let is_type = types_defs.is_builtin_type(word) or word == "Result";
+        tests.check_true(is_function == (word in names), f"`{word}` is a function, or none");
+        tests.check_true(is_type == (word in types), f"`{word}` is a type, or none");
+        tests.check_true(builtin_members.is_known(word) == (is_function or is_type), f"`{word}` is known");
+        let is_told = builtin_members.signature_of(word) is not None;
+        tests.check_true(is_function or not is_told, f"`{word}` has no signature");
+    }
+    tests.check_true(not builtin_members.is_known("main"), "`main` is not known");
+}
+
 pub fn run() {
     test_members();
+    test_names(builtin_members.functions() + ["main"]);
     test_that_it_is_seen();
     if env.get("TYPHOON_GC_STRESS") is None and tests.has_sources("the builtin members") {
         test_nothing_else();
+        test_names(vocabulary());
     }
 }

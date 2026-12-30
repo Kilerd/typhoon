@@ -1,0 +1,859 @@
+# What the name at the cursor is in the syntax tree, and which variables there are.
+#
+# Only the tree is looked at, so the answer does not depend on whether anybody uses a generic
+# function, nor on anything else that the checker knows.
+#
+# There is one way down from the declaration to the name, and it is walked step by step: a
+# chain such as `a.b().c()` may be longer than the stack is deep.
+
+import ast.items.EnumDecl;
+import ast.items.FnDecl;
+import ast.items.ImplDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.VariantPayload;
+import ast.nodes.Arg;
+import ast.nodes.Block;
+import ast.nodes.CompClause;
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchKind;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.FStringPart;
+import ast.nodes.MatchArm;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
+import ast.patterns.VariantPatArgs;
+import ast.types.ConstIter;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import ast.types.TypePattern;
+import ast.types.TypePatternKind;
+
+pub enum NameKind {
+    # The name of something that is declared, or of a parameter in a call.
+    Declared
+    Value
+    # Also the first word of a statement.
+    Statement
+    Type
+    # After an `impl`: a type, or a trait as long as there is no `for`.
+    Implemented
+    Trait
+    Pattern
+}
+
+pub enum LocalKind {
+    Variable
+    # A type parameter, or a name for a type that a `const match` gives it.
+    Type
+    # What a `const for` goes over, and the like.
+    Descriptor
+}
+
+pub struct Local {
+    name: str
+    kind: LocalKind
+    # Its type as it is written, from one byte to another, if it is.
+    ty: tuple<int, int> | None
+}
+
+pub struct Scope {
+    kind: NameKind
+    # What is before the dot in front of the name, as far as that is only names. If there is
+    # something else, such as a call, the names say nothing, and `is_value` is set.
+    left: list<str>
+    is_value: bool
+    # Whether type arguments follow the last of these names.
+    has_arguments: bool
+    # Whether it is called, or something is assigned to it.
+    is_called: bool
+    is_stored: bool
+    # The variables that there are, a later one hides an earlier one of the same name.
+    locals: list<Local>
+    # The `impl`, `trait` or `extern` that the name is in.
+    outer: Item | None
+}
+
+impl Scope {
+    # Whether there is a `Self`.
+    pub fn has_self(self) -> bool {
+        return self.outer is not None and not self.is_in_c();
+    }
+
+    # Whether the name is in the declaration of something that is written in C.
+    pub fn is_in_c(self) -> bool {
+        let outer = self.outer;
+        if outer is None {
+            return False;
+        }
+        match outer {
+            Item.Extern(_) => { return True; }
+            _ => { return False; }
+        }
+    }
+}
+
+# What the walk looks at next.
+union Node {
+    Item(Item)
+    Function(FnDecl)
+    Block(Block)
+    Stmt(Stmt)
+    Value(Expr)
+    Type(TypeExpr)
+    Pattern(Pattern)
+    TypePattern(TypePattern)
+}
+
+# Each step returns whether the name is in what it has looked at. Then either `next` is the part
+# that has it, or the walk is over and `scope` says what the name is.
+struct Walk {
+    # The first byte of the name.
+    at: int
+    scope: Scope
+    next: Node | None
+    # What is done with the value that is next.
+    is_called: bool
+    is_stored: bool
+}
+
+impl Walk {
+    fn has(self, span: tuple<int, int, int>) -> bool {
+        return span[1] <= self.at and self.at < span[2];
+    }
+
+    fn goes_to(self, node: Node, span: tuple<int, int, int>) -> bool {
+        if self.has(span) {
+            self.next = node;
+            return True;
+        }
+        return False;
+    }
+
+    fn value(self, value: Expr | None) -> bool {
+        return if value is None { False } else { self.goes_to(Node.Value(value), value.span) };
+    }
+
+    fn block(self, block: Block | None) -> bool {
+        return if block is None { False } else { self.goes_to(Node.Block(block), block.span) };
+    }
+
+    fn type_(self, ty: TypeExpr | None) -> bool {
+        return if ty is None { False } else { self.goes_to(Node.Type(ty), ty.span) };
+    }
+
+    fn values(self, values: list<Expr>) -> bool {
+        for value in values {
+            if self.value(value) {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    fn types(self, types: list<TypeExpr>) -> bool {
+        for ty in types {
+            if self.type_(ty) {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # The walk is over.
+    fn ends_as(self, kind: NameKind) -> bool {
+        self.scope.kind = kind;
+        return True;
+    }
+
+    # Whether it is `name` that is asked about, which is declared here.
+    fn declares(self, name: Ident) -> bool {
+        return self.has(name.span) and self.ends_as(NameKind.Declared);
+    }
+
+    # The name is after a dot, and `left` is what is before that, if it is only names.
+    fn is_after(self, kind: NameKind, left: list<str> | None, has_arguments: bool) -> bool {
+        if left is None {
+            self.scope.is_value = True;
+        } else {
+            self.scope.left = left;
+        }
+        self.scope.has_arguments = has_arguments;
+        return self.ends_as(kind);
+    }
+
+    # Whether the name is one of `path`.
+    fn path(self, path: Path, kind: NameKind) -> bool {
+        let left: list<str> = [];
+        for segment in path.segments {
+            if self.has(segment.span) {
+                return if len(left) == 0 { self.ends_as(kind) } else { self.is_after(kind, left, False) };
+            }
+            left.append(segment.name);
+        }
+        return False;
+    }
+
+    fn add(self, name: Ident, kind: LocalKind, ty: TypeExpr | None) {
+        let mut written: tuple<int, int> | None = None;
+        if ty is not None {
+            written = (ty.span[1], ty.span[2]);
+        }
+        self.scope.locals.append(Local(name=name.name, kind=kind, ty=written));
+    }
+
+    # ---- Declarations ----
+
+    fn item(self, item: Item) -> bool {
+        if self.scope.outer is None {
+            self.scope.outer = block_of(item);
+        }
+        match item {
+            Item.Fn(decl) => { return self.function(decl); }
+            Item.Struct(decl) => {
+                if self.declares(decl.name) or self.generics(decl.generics) {
+                    return True;
+                }
+                for field in decl.fields {
+                    if self.declares(field.name) or self.type_(field.ty) or self.value(field.default) {
+                        return True;
+                    }
+                }
+                return False;
+            }
+            Item.Enum(decl) => { return self.choice(decl); }
+            Item.Impl(decl) => { return self.implementation(decl); }
+            Item.Const(decl) => {
+                return self.declares(decl.name) or self.type_(decl.ty) or self.value(decl.value);
+            }
+            Item.Trait(decl) => {
+                for method in decl.methods {
+                    if self.goes_to(Node.Function(method.decl), method.decl.span) {
+                        return True;
+                    }
+                }
+                return self.declares(decl.name);
+            }
+            Item.Extern(decl) => {
+                for function in decl.fns {
+                    if self.declares(function.name) or self.type_(function.ret) {
+                        return True;
+                    }
+                    for param in function.params {
+                        if self.declares(param.name) or self.type_(param.ty) {
+                            return True;
+                        }
+                    }
+                }
+                return self.declares(decl.name);
+            }
+        }
+    }
+
+    # All type parameters are there from the first one on.
+    fn generics(self, params: list<GenericParam>) -> bool {
+        for param in params {
+            self.add(param.name, LocalKind.Type, None);
+        }
+        for param in params {
+            if self.declares(param.name) {
+                return True;
+            }
+            for bound in param.bounds {
+                if self.path(bound, NameKind.Trait) {
+                    return True;
+                }
+            }
+        }
+        return False;
+    }
+
+    fn choice(self, decl: EnumDecl) -> bool {
+        if self.declares(decl.name) or self.generics(decl.generics) or self.type_(decl.backing) {
+            return True;
+        }
+        for variant in decl.variants {
+            if self.declares(variant.name) or self.value(variant.value) {
+                return True;
+            }
+            match variant.payload {
+                VariantPayload.Unit => {}
+                VariantPayload.Tuple(types) => {
+                    if self.types(types) {
+                        return True;
+                    }
+                }
+                VariantPayload.Named(fields) => {
+                    for field in fields {
+                        if self.declares(field.name) or self.type_(field.ty) {
+                            return True;
+                        }
+                    }
+                }
+            }
+        }
+        return False;
+    }
+
+    fn implementation(self, decl: ImplDecl) -> bool {
+        if self.generics(decl.generics) {
+            return True;
+        }
+        let of = decl.trait_name;
+        if of is not None {
+            if self.path(of, NameKind.Trait) {
+                return True;
+            }
+        }
+        let target = if of is None { NameKind.Implemented } else { NameKind.Type };
+        if self.path(decl.target_name, target) or self.types(decl.target_args) {
+            return True;
+        }
+        for method in decl.methods {
+            if self.goes_to(Node.Function(method), method.span) {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    fn function(self, decl: FnDecl) -> bool {
+        if self.declares(decl.name) or self.generics(decl.generics) or self.type_(decl.ret) {
+            return True;
+        }
+        # No parameter is there for the value that another one has by itself.
+        for param in decl.params {
+            if self.declares(param.name) or self.type_(param.ty) or self.value(param.default) {
+                return True;
+            }
+        }
+        for param in decl.params {
+            self.add(param.name, LocalKind.Variable, param.ty);
+        }
+        return self.block(decl.body);
+    }
+
+    # ---- Statements ----
+
+    fn statements(self, block: Block) -> bool {
+        for stmt in block.stmts {
+            if self.goes_to(Node.Stmt(stmt), stmt.span) {
+                return True;
+            }
+            if stmt.span[1] > self.at {
+                return False;
+            }
+            match stmt.kind {
+                StmtKind.Let(pattern=pattern, ty=ty, ..) => {
+                    let elems = pattern.elems();
+                    let written = if len(elems) > 1 { no_type() } else { ty };
+                    for elem in elems {
+                        self.add(elem.name, LocalKind.Variable, written);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let tail = block.tail;
+        return if tail is None { False } else { self.first_word(tail) };
+    }
+
+    # Goes on with `value`, which begins a statement.
+    fn first_word(self, value: Expr) -> bool {
+        let is_first = value.span[1] == self.at;
+        let kind = if is_first { NameKind.Statement } else { NameKind.Value };
+        self.scope.kind = kind;
+        return self.value(value);
+    }
+
+    fn stmt(self, stmt: Stmt) -> bool {
+        match stmt.kind {
+            StmtKind.Expr(value) => { return self.first_word(value); }
+            StmtKind.Assign(target=target, value=value) => { return self.assignment(target, value); }
+            StmtKind.AugAssign(target=target, value=value, ..) => { return self.assignment(target, value); }
+            StmtKind.Let(ty=ty, value=value, ..) => {
+                return self.type_(ty) or self.value(value) or self.ends_as(NameKind.Declared);
+            }
+            StmtKind.Return(value) => { return self.value(value); }
+            StmtKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+                return self.branches(cond, then, elifs, else_);
+            }
+            StmtKind.While(cond=cond, body=body) => { return self.value(cond) or self.block(body); }
+            StmtKind.For(var=var, iter=iter, body=body, ..) => {
+                if self.declares(var) or self.value(iter) {
+                    return True;
+                }
+                self.add(var, LocalKind.Variable, None);
+                return self.block(body);
+            }
+            StmtKind.Break | StmtKind.Continue => { return False; }
+            StmtKind.Match(subject=subject, arms=arms, ..) => { return self.arms(subject, arms); }
+            StmtKind.Reflect(reflect) => {
+                match reflect {
+                    ReflectStmt.ConstMatch(dispatch) => { return self.dispatch(dispatch); }
+                    ReflectStmt.ConstIf(chain) => {
+                        return self.branches(chain.cond, chain.then, chain.elifs, chain.else_);
+                    }
+                    ReflectStmt.ConstFor(loop) => {
+                        if self.declares(loop.var) or self.const_iter(loop.iter) {
+                            return True;
+                        }
+                        self.add(loop.var, LocalKind.Descriptor, None);
+                        return self.block(loop.body);
+                    }
+                }
+            }
+        }
+    }
+
+    fn assignment(self, target: Expr, value: Expr) -> bool {
+        if self.first_word(target) {
+            self.is_stored = True;
+            return True;
+        }
+        return self.value(value);
+    }
+
+    fn branches(self, cond: Expr, then: Block, elifs: list<ElifBranch>, else_: Block | None) -> bool {
+        if self.value(cond) or self.block(then) or self.block(else_) {
+            return True;
+        }
+        for branch in elifs {
+            if self.value(branch.cond) or self.block(branch.body) {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # The value of an `if let` is inside of what is its first arm, so it comes first, and the parts
+    # of the arms are looked at one by one.
+    fn arms(self, subject: Expr, arms: list<MatchArm>) -> bool {
+        if self.value(subject) {
+            return True;
+        }
+        for arm in arms {
+            if self.goes_to(Node.Pattern(arm.pattern), arm.pattern.span) {
+                return True;
+            }
+            if self.value(arm.guard) or self.block(arm.body) {
+                self.bindings(arm.pattern);
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # Adds the variables of `pattern`.
+    fn bindings(self, pattern: Pattern) {
+        match pattern.kind {
+            PatternKind.Binding(name=name, ..) => { self.add(name, LocalKind.Variable, None); }
+            _ => {
+                for part in parts_of(pattern) {
+                    self.bindings(part);
+                }
+            }
+        }
+    }
+
+    fn dispatch(self, dispatch: ConstMatch) -> bool {
+        match dispatch.kind {
+            ConstMatchKind.Type(subject=subject, arms=arms) => {
+                if self.type_(subject) {
+                    return True;
+                }
+                for arm in arms {
+                    if self.goes_to(Node.TypePattern(arm.pattern), arm.pattern.span) {
+                        return True;
+                    }
+                    if self.block(arm.body) {
+                        self.type_names(arm.pattern);
+                        return True;
+                    }
+                }
+                return False;
+            }
+            ConstMatchKind.Variant(subject=subject, variant=variant, payload=payload, body=body) => {
+                if self.value(subject) or self.declares(variant) or self.declares(payload) {
+                    return True;
+                }
+                self.add(variant, LocalKind.Descriptor, None);
+                self.add(payload, LocalKind.Descriptor, None);
+                return self.block(body);
+            }
+        }
+    }
+
+    # Adds the names for types that `pattern` gives.
+    fn type_names(self, pattern: TypePattern) {
+        match pattern.kind {
+            TypePatternKind.Binder(name) => { self.add(name, LocalKind.Type, None); }
+            _ => {
+                for part in arguments_of(pattern) {
+                    self.type_names(part);
+                }
+            }
+        }
+    }
+
+    fn const_iter(self, iter: ConstIter) -> bool {
+        match iter {
+            ConstIter.Fields(ty) => { return self.type_(ty); }
+            ConstIter.TupleFields(ty) => { return self.type_(ty); }
+            ConstIter.Variants(ty) => { return self.type_(ty); }
+            ConstIter.Members(ty) => { return self.type_(ty); }
+            ConstIter.VariantFields(name) => { return self.has(name.span) and self.ends_as(NameKind.Value); }
+        }
+    }
+
+    # ---- Values ----
+
+    fn expr(self, expr: Expr) -> bool {
+        let (called, stored) = (self.is_called, self.is_stored);
+        self.is_called = False;
+        self.is_stored = False;
+        match expr.kind {
+            # `first_word` has seen whether it is one.
+            ExprKind.Name(_) => { return True; }
+            ExprKind.Attribute(base=base, attr=attr) => {
+                if not self.has(attr.span) {
+                    return self.value(base);
+                }
+                self.scope.is_called = called;
+                self.scope.is_stored = stored;
+                return self.is_after(NameKind.Value, names_of(base), False);
+            }
+            ExprKind.Call(callee=callee, type_args=type_args, args=args) => {
+                if self.value(callee) {
+                    self.is_called = True;
+                    return True;
+                }
+                if type_args is not None {
+                    if self.types(type_args) {
+                        return True;
+                    }
+                }
+                return self.arguments(args);
+            }
+            ExprKind.AssocCall(call) => {
+                return self.associated(call.target, call.type_args, call.method) or self.arguments(call.args);
+            }
+            ExprKind.AssocValue(value) => {
+                return self.associated(value.target, value.type_args, value.member);
+            }
+            ExprKind.Tuple(items) => {
+                self.is_stored = stored;
+                return self.values(items);
+            }
+            ExprKind.Reflect(reflect) => { return self.reflection(reflect); }
+            ExprKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+                return self.branches(cond, then, elifs, else_);
+            }
+            ExprKind.Match(subject=subject, arms=arms, ..) => { return self.arms(subject, arms); }
+            _ => { return self.operands(expr); }
+        }
+    }
+
+    fn arguments(self, args: list<Arg>) -> bool {
+        for arg in args {
+            let name = arg.name;
+            if name is not None {
+                if self.declares(name) {
+                    return True;
+                }
+            }
+            if self.value(arg.value) {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # `target<types>.member`
+    fn associated(self, target: Path, types: list<TypeExpr>, member: Ident) -> bool {
+        if self.has(member.span) {
+            return self.is_after(NameKind.Value, [segment.name for segment in target.segments], True);
+        }
+        return self.path(target, NameKind.Type) or self.types(types);
+    }
+
+    # Those that have nothing but other values in them.
+    fn operands(self, expr: Expr) -> bool {
+        match expr.kind {
+            ExprKind.FString(parts) => {
+                for part in parts {
+                    match part {
+                        FStringPart.Expr(expr=value, ..) => {
+                            if self.value(value) {
+                                return True;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return False;
+            }
+            ExprKind.Index(base=base, index=index) => { return self.value(base) or self.value(index); }
+            ExprKind.Slice(base=base, start=start, stop=stop) => {
+                return self.value(base) or self.value(start) or self.value(stop);
+            }
+            ExprKind.Binary(lhs=lhs, rhs=rhs, ..) => { return self.value(lhs) or self.value(rhs); }
+            ExprKind.BoolOp(lhs=lhs, rhs=rhs, ..) => { return self.value(lhs) or self.value(rhs); }
+            ExprKind.Compare(left=left, tail=tail) => {
+                return self.value(left) or self.values([part.rhs for part in tail]);
+            }
+            ExprKind.List(items) => { return self.values(items); }
+            ExprKind.Set(items) => { return self.values(items); }
+            ExprKind.Dict(entries) => {
+                for entry in entries {
+                    if self.value(entry.key) or self.value(entry.value) {
+                        return True;
+                    }
+                }
+                return False;
+            }
+            ExprKind.ListComp(elem=elem, clauses=clauses) => { return self.clauses(clauses) or self.value(elem); }
+            ExprKind.SetComp(elem=elem, clauses=clauses) => { return self.clauses(clauses) or self.value(elem); }
+            ExprKind.DictComp(key=key, value=value, clauses=clauses) => {
+                return self.clauses(clauses) or self.value(key) or self.value(value);
+            }
+            ExprKind.Unary(expr=value, ..) => { return self.value(value); }
+            ExprKind.IsVariant(value=value, ..) => { return self.value(value); }
+            ExprKind.ResultCtor(value=value, ..) => { return self.value(value); }
+            ExprKind.Propagate(value) => { return self.value(value); }
+            _ => { return False; }
+        }
+    }
+
+    # The variable of a clause is there for the next clauses, and for the elements.
+    fn clauses(self, clauses: list<CompClause>) -> bool {
+        for clause in clauses {
+            match clause {
+                CompClause.For(var=var, iter=iter, ..) => {
+                    if self.declares(var) or self.value(iter) {
+                        return True;
+                    }
+                    self.add(var, LocalKind.Variable, None);
+                }
+                CompClause.If(cond=cond, ..) => {
+                    if self.value(cond) {
+                        return True;
+                    }
+                }
+            }
+        }
+        return False;
+    }
+
+    fn reflection(self, reflect: ReflectExpr) -> bool {
+        match reflect {
+            ReflectExpr.ConstMatch(dispatch) => { return self.dispatch(dispatch); }
+            ReflectExpr.ConstIf(chain) => {
+                return self.branches(chain.cond, chain.then, chain.elifs, chain.else_);
+            }
+            ReflectExpr.ConstBuild(build) => {
+                let fields = build.fields;
+                if fields is None {
+                    return self.type_(build.target);
+                }
+                if self.type_(build.target) or self.declares(fields.var) {
+                    return True;
+                }
+                self.add(fields.var, LocalKind.Descriptor, None);
+                return self.block(fields.body);
+            }
+            ReflectExpr.Meta(meta) => {
+                match meta {
+                    MetaExpr.Field(target=target, desc=desc) => {
+                        return self.value(target) or self.has(desc.span) and self.ends_as(NameKind.Value);
+                    }
+                    MetaExpr.TypeName(ty) => { return self.type_(ty); }
+                    MetaExpr.UnionTag(value) => { return self.value(value); }
+                    MetaExpr.CompileError(value) => { return self.value(value); }
+                }
+            }
+        }
+    }
+
+    # ---- Types and patterns ----
+
+    fn type_expr(self, ty: TypeExpr) -> bool {
+        match ty.kind {
+            TypeExprKind.Named(name=name, args=args) => {
+                return self.path(name, NameKind.Type) or self.types(args);
+            }
+            TypeExprKind.Union(members) => { return self.types(members); }
+            _ => { return False; }
+        }
+    }
+
+    fn pattern(self, pattern: Pattern) -> bool {
+        match pattern.kind {
+            # It may become the name of a type.
+            PatternKind.Binding(..) => { return self.ends_as(NameKind.Pattern); }
+            PatternKind.Variant(type_path=type_path, variant=variant, args=args) => {
+                if self.has(variant.span) {
+                    return self.is_after(NameKind.Pattern, [segment.name for segment in type_path.segments], False);
+                }
+                if self.path(type_path, NameKind.Pattern) {
+                    return True;
+                }
+                match args {
+                    VariantPatArgs.Named(fields=fields, ..) => {
+                        for field in fields {
+                            if self.declares(field.name) {
+                                return True;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        for part in parts_of(pattern) {
+            if self.goes_to(Node.Pattern(part), part.span) {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    fn type_pattern(self, pattern: TypePattern) -> bool {
+        match pattern.kind {
+            TypePatternKind.Binder(name) => { return self.declares(name); }
+            TypePatternKind.Type(ty) => { return self.type_(ty); }
+            _ => {}
+        }
+        for part in arguments_of(pattern) {
+            if self.goes_to(Node.TypePattern(part), part.span) {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    fn step(self, node: Node) -> bool {
+        match node {
+            Node.Item(item) => { return self.item(item); }
+            Node.Function(decl) => { return self.function(decl); }
+            Node.Block(block) => { return self.statements(block); }
+            Node.Stmt(stmt) => { return self.stmt(stmt); }
+            Node.Value(expr) => { return self.expr(expr); }
+            Node.Type(ty) => { return self.type_expr(ty); }
+            Node.Pattern(pattern) => { return self.pattern(pattern); }
+            Node.TypePattern(pattern) => { return self.type_pattern(pattern); }
+        }
+    }
+}
+
+# `item`, if it has functions of its own.
+fn block_of(item: Item) -> Item | None {
+    match item {
+        Item.Impl(_) | Item.Trait(_) | Item.Extern(_) => { return item; }
+        _ => { return None; }
+    }
+}
+
+# What a variable has without a type that anybody has written.
+fn no_type() -> TypeExpr | None {
+    return None;
+}
+
+# The patterns that `pattern` is made of.
+fn parts_of(pattern: Pattern) -> list<Pattern> {
+    match pattern.kind {
+        PatternKind.Result(inner=inner, ..) => { return [inner]; }
+        PatternKind.Tuple(items) => { return items; }
+        PatternKind.Or(items) => { return items; }
+        PatternKind.Variant(args=args, ..) => {
+            match args {
+                VariantPatArgs.Unit => { return []; }
+                VariantPatArgs.Tuple(items) => { return items; }
+                VariantPatArgs.Named(fields=fields, ..) => { return [field.pattern for field in fields]; }
+            }
+        }
+        _ => { return []; }
+    }
+}
+
+fn arguments_of(pattern: TypePattern) -> list<TypePattern> {
+    match pattern.kind {
+        TypePatternKind.List(inner) => { return [inner]; }
+        TypePatternKind.Set(inner) => { return [inner]; }
+        TypePatternKind.Optional(inner) => { return [inner]; }
+        TypePatternKind.Dict(key, value) => { return [key, value]; }
+        TypePatternKind.Result(value, wrong) => { return [value, wrong]; }
+        _ => { return []; }
+    }
+}
+
+# The names that `value` is made of, or `None` if it is something else than `a.b`. A type has two
+# of them at most.
+fn names_of(value: Expr) -> list<str> | None {
+    match value.kind {
+        ExprKind.Name(name) => { return [name.name]; }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            match base.kind {
+                ExprKind.Name(name) => { return [name.name, attr.name]; }
+                _ => { return None; }
+            }
+        }
+        _ => { return None; }
+    }
+}
+
+# What the name that begins at the byte `at` of the source of `tree` is, or `None` if it is
+# nowhere in it. `outer` is what the declaration is in.
+pub fn scope_at(tree: Module, at: int, outer: Item | None) -> Scope | None {
+    let scope = Scope(
+        kind=NameKind.Value,
+        left=[],
+        is_value=False,
+        has_arguments=False,
+        is_called=False,
+        is_stored=False,
+        locals=[],
+        outer=outer,
+    );
+    let walk = Walk(at=at, scope=scope, next=None, is_called=False, is_stored=False);
+    if outer is not None {
+        match outer {
+            Item.Impl(decl) => {
+                for param in decl.generics {
+                    walk.add(param.name, LocalKind.Type, None);
+                }
+            }
+            _ => {}
+        }
+    }
+    for item in tree.items {
+        if walk.goes_to(Node.Item(item), item.span()) {
+            break;
+        }
+    }
+    if walk.next is None {
+        return None;
+    }
+    while True {
+        let node = walk.next;
+        if node is None {
+            return scope;
+        }
+        walk.next = None;
+        if not walk.step(node) {
+            return None;
+        }
+    }
+    return None;
+}

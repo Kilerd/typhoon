@@ -1,0 +1,248 @@
+# What can be written at a cursor, and how the client is told about it.
+
+import ast.items.Item;
+import lsp.answer.Answer;
+import lsp.kinds;
+import lsp.kinds.Kinds;
+import lsp.outline;
+import lsp.positions.LineIndex;
+import lsp.source_text;
+import sema.query_probe;
+
+# Which names come first. Of two that are the same, the one of the first group counts, as it
+# hides the other one in the language, too.
+pub const LOCALS: int = 0;
+pub const TYPE_PARAMETERS: int = 1;
+pub const DECLARED: int = 2;
+pub const BUILTIN: int = 3;
+pub const KEYWORDS: int = 4;
+const GROUPS: int = 5;
+
+# What is shown next to a name. It is only read for those that the client gets.
+pub union Detail {
+    Nothing
+    Text(str)
+    # What the source number `source` declares.
+    Declared(source: int, item: Item)
+    # The signature of the function there whose name begins at the byte `start`.
+    Function(source: int, start: int)
+    # What is there from one byte to another.
+    Piece(source: int, start: int, end: int)
+}
+
+pub struct Candidate {
+    name: str
+    # Of `lsp.kinds`.
+    kind: int
+    detail: Detail
+}
+
+# A name that somebody has put into one of the sources for what the user has written there.
+pub struct StandIn {
+    source: int
+    start: int
+    end: int
+    word: str
+}
+
+pub struct Candidates {
+    groups: list<list<Candidate>>
+    names: set<str>
+    # What the details are read from.
+    sources: list<str>
+    stand_in: StandIn | None
+    # Whether there may be more when the user has written another letter, so that the client has
+    # to ask again.
+    is_incomplete: bool
+}
+
+impl Candidates {
+    pub fn new(sources: list<str>) -> Self {
+        let groups: list<list<Candidate>> = [[] for _ in range(GROUPS)];
+        return Candidates(groups=groups, names=set(), sources=sources, stand_in=None, is_incomplete=False);
+    }
+
+    pub fn add(self, group: int, name: str, kind: int, detail: Detail) {
+        if name not in self.names and name != "_" {
+            self.names.add(name);
+            self.groups[group].append(Candidate(name=name, kind=kind, detail=detail));
+        }
+    }
+
+    pub fn add_words(self, group: int, words: list<str>) {
+        for word in words {
+            self.add(group, word, kinds.ITEM_KEYWORD, Detail.Nothing);
+        }
+    }
+
+    # Adds something that is declared in the source number `source`. An `impl` has no name.
+    pub fn add_item(self, item: Item, source: int) {
+        self.add_as(item.name().name, item, source);
+    }
+
+    # The same for something that is called `name` where the cursor is.
+    pub fn add_as(self, name: str, item: Item, source: int) {
+        let kind = kind_of(item);
+        if kind >= 0 {
+            self.add(DECLARED, name, kind, Detail.Declared(source=source, item=item));
+        }
+    }
+
+    pub fn count(self) -> int {
+        return len(self.names);
+    }
+
+    # All of them, in the order in which they are shown.
+    fn in_order(self) -> list<Candidate> {
+        let all: list<Candidate> = [];
+        for group in self.groups {
+            let by_name: dict<str, Candidate> = {};
+            for item in group {
+                by_name[item.name] = item;
+            }
+            for name in sorted(by_name.keys()) {
+                all.append(by_name[name]);
+            }
+        }
+        return all;
+    }
+}
+
+fn kind_of(item: Item) -> int {
+    match item {
+        Item.Fn(_) => { return kinds.ITEM_FUNCTION; }
+        Item.Struct(_) => { return kinds.ITEM_STRUCT; }
+        Item.Enum(_) => { return kinds.ITEM_ENUM; }
+        Item.Impl(_) => { return -1; }
+        Item.Const(_) => { return kinds.ITEM_CONSTANT; }
+        Item.Trait(_) => { return kinds.ITEM_INTERFACE; }
+        Item.Extern(_) => { return kinds.ITEM_MODULE; }
+    }
+}
+
+# Whether anybody can use the item where it is not declared.
+pub fn is_public(item: Item) -> bool {
+    match item {
+        Item.Fn(decl) => { return decl.is_pub; }
+        Item.Struct(decl) => { return decl.is_pub; }
+        Item.Enum(decl) => { return decl.is_pub; }
+        Item.Const(decl) => { return decl.is_pub; }
+        Item.Trait(decl) => { return decl.is_pub; }
+        Item.Extern(decl) => { return decl.is_pub; }
+        Item.Impl(_) => { return False; }
+    }
+}
+
+# Reads what the details say.
+struct Details {
+    sources: list<str>
+    stand_in: StandIn | None
+    # Those that were needed so far.
+    read: dict<int, bytes>
+}
+
+impl Details {
+    fn source(self, number: int) -> bytes {
+        if number not in self.read {
+            self.read[number] = self.sources[number].encode();
+        }
+        return self.read[number];
+    }
+
+    # `word`, and what is in the source from `start` to `end`.
+    fn piece(self, source: int, word: str, start: int, end: int) -> str {
+        let most = outline.MAX_DETAIL - word.byte_len();
+        let raw = self.source(source);
+        let hole = self.stand_in;
+        if hole is not None {
+            if hole.source == source and start <= hole.start and hole.end <= end {
+                let meant = raw[start:hole.start] + hole.word.encode() + raw[hole.end:end];
+                return word + outline.piece(meant, 0, len(meant), most);
+            }
+        }
+        return word + outline.piece(raw, start, end, most);
+    }
+
+    fn function(self, source: int, start: int) -> str {
+        let end = outline.signature_end(self.source(source), start);
+        return self.piece(source, "fn ", start, end);
+    }
+
+    fn text(self, detail: Detail) -> str {
+        match detail {
+            Detail.Nothing => { return ""; }
+            Detail.Text(text) => { return source_text.shorten(text.encode(), outline.MAX_DETAIL); }
+            Detail.Function(source=source, start=start) => { return self.function(source, start); }
+            Detail.Piece(source=source, start=start, end=end) => { return self.piece(source, "", start, end); }
+            Detail.Declared(source=source, item=item) => {
+                match item {
+                    Item.Fn(decl) => { return self.function(source, decl.name.span[1]); }
+                    Item.Const(decl) => { return self.piece(source, "", decl.ty.span[1], decl.ty.span[2]); }
+                    _ => {}
+                }
+                let (start, end) = outline.head_of(self.source(source), item);
+                return self.piece(source, word_of(item), start, end);
+            }
+        }
+    }
+}
+
+# The keyword of a declaration that has a name.
+fn word_of(item: Item) -> str {
+    match item {
+        Item.Struct(_) => { return "struct "; }
+        Item.Enum(decl) => { return decl.kind.noun() + " "; }
+        Item.Trait(_) => { return "trait "; }
+        Item.Extern(_) => { return "extern "; }
+        _ => { return ""; }
+    }
+}
+
+# Writes `found` for a cursor in the word from the byte `start` to `end`, which has `prefix`
+# before the cursor. The client narrows them down while the user goes on, so everything is there
+# if that is not too much, whatever the prefix is. Returns whether the client is told to ask
+# again.
+pub fn write(
+    out: Answer,
+    found: Candidates,
+    prefix: str,
+    listed: Kinds,
+    lines: LineIndex,
+    start: int,
+    end: int,
+) -> bool {
+    let all = found.in_order();
+    let names = [item.name for item in all];
+    let details = Details(sources=found.sources, stand_in=found.stand_in, read={});
+    out.begin_object();
+    let is_incomplete = found.is_incomplete or len(all) > query_probe.MAX_SHOWN;
+    out.bool_at("isIncomplete", is_incomplete);
+    out.key("items");
+    out.begin_array();
+    let mut place = 0;
+    for i in query_probe.choose(names, prefix) {
+        if out.is_over() {
+            break;
+        }
+        let item = all[i];
+        out.begin_object();
+        out.str_at("label", item.name);
+        out.int_at("kind", listed.item(item.kind));
+        let detail = details.text(item.detail);
+        if detail != "" {
+            out.str_at("detail", detail);
+        }
+        let number = f"{10000 + place}";
+        out.str_at("sortText", number[1:]);
+        out.key("textEdit");
+        out.begin_object();
+        out.range_at("range", lines, start, end);
+        out.str_at("newText", item.name);
+        out.end_object();
+        out.end_object();
+        place += 1;
+    }
+    out.end_array();
+    out.end_object();
+    return is_incomplete;
+}

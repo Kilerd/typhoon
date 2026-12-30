@@ -1,0 +1,451 @@
+# Making a declaration that somebody is just writing into one that has no syntax error, so that
+# there is a tree that says what the name at the cursor is.
+#
+# Nothing is guessed about the syntax. Each attempt is parsed, and only one without any error
+# counts. What to try next is a matter of how often it helps: at worst nothing does.
+#
+# The declaration is parsed on its own, a method in an `impl` without anything else.
+
+import ast.items.Module;
+import diag.types as diag_types;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import lsp.completion_context.Cursor;
+import lsp.completion_unit as units;
+import lsp.completion_unit.Brackets;
+import lsp.completion_unit.Unit;
+import lsp.completion_unit.UnitKind;
+import parser.mod as parser_mod;
+import parser.state.diag_primary_span;
+import parser.stmts_decl.aug_assign_op;
+
+# How often one is parsed at most when nothing after the name is left out, when something is,
+# and how many bytes that may be altogether.
+const MAX_CUT: int = 40;
+pub const MAX_PARSES: int = 47;
+pub const MAX_BYTES: int = 4194304;
+
+# What the source says about how the name is used.
+pub enum Usage {
+    Read
+    # It is called.
+    Call
+    # Something is assigned to it.
+    Store
+    # That cannot be told.
+    Unclear
+}
+
+pub struct Mended {
+    # What the file is before the name and after it.
+    head: str
+    tail: str
+    # What was parsed, and where the name is in it.
+    source: str
+    tree: Module
+    at: int
+    # The header of the `impl`, `trait` or `extern` that the declaration is in, on its own and
+    # with nothing in it, as it is in the source.
+    outer: str | None
+    used: Usage
+    # Whether what comes after the name is left out, so that the tree does not know how it is
+    # used.
+    is_cut: bool
+    # Whether nothing was put in but the name.
+    is_plain: bool
+    parses: int
+}
+
+# What is put after the last word of the line, one after the other, until there is no error.
+fn additions() -> list<str> {
+    return ["", ";", ",", " {}", " { _ => {} }", " => {}", " = 0;"];
+}
+
+# What is put into the gaps, one after the other. The last two are for an `if` or a `match` that
+# is the value of a `let`, or of a `return`.
+fn fillings() -> list<str> {
+    return ["", ";", " {}", " { _ => {} }", " => {}", " = 0;", " {} else {};", " { _ => {} };"];
+}
+
+struct Mending {
+    cursor: Cursor
+    unit: Unit
+    # The bytes of the file where the declaration begins and where it is over.
+    start: int
+    end: int
+    # What stands before the declaration and after it when it is parsed.
+    before: str
+    after: str
+    parses: int
+    bytes: int
+    # Where the first error of the last attempt is, in what was parsed.
+    wrong: int
+}
+
+impl Mending {
+    # The tree of `body` in place of the declaration, or `None` if that has an error, or if it
+    # is too much to try.
+    fn parse(self, body: str) -> Module | None {
+        let source = self.before + body + self.after;
+        self.wrong = -1;
+        if self.parses == MAX_PARSES or self.bytes + source.byte_len() > MAX_BYTES {
+            return None;
+        }
+        self.parses += 1;
+        self.bytes += source.byte_len();
+        let bag = diag_types.DiagnosticBag.new();
+        let tree = parser_mod.parse_module(0, source, bag);
+        for diag in bag.items {
+            if diag.is_error() {
+                let span = diag_primary_span(diag);
+                if span is not None {
+                    self.wrong = span[1];
+                }
+                return None;
+            }
+        }
+        return tree;
+    }
+
+    fn done(self, body: str, tree: Module, used: Usage, is_cut: bool, is_plain: bool) -> Mended {
+        let c = self.cursor;
+        let inside = c.start - self.start;
+        let written = body.encode();
+        return Mended(
+            head=c.raw[:c.start].decode_lossy(),
+            tail=(written[inside + c.name.byte_len():] + c.raw[self.end:]).decode_lossy(),
+            source=self.before + body + self.after,
+            tree=tree,
+            at=self.before.byte_len() + inside,
+            outer=header_around(c, self.unit),
+            used=used,
+            is_cut=is_cut,
+            is_plain=is_plain,
+            parses=self.parses,
+        );
+    }
+
+    # Leaves everything as it is, but for a few bytes at the end of the line.
+    fn keep_rest(self) -> Mended | None {
+        let c = self.cursor;
+        let mut last = c.token;
+        while last + 1 < self.unit.end and not c.tokens[last + 1].line_start {
+            last += 1;
+        }
+        let at = c.tokens[last].span[2];
+        let first = c.raw[self.start:at].decode_lossy();
+        let rest = c.raw[at:self.end].decode_lossy();
+        for addition in additions() {
+            let body = first + addition + rest;
+            let tree = self.parse(body);
+            if tree is not None {
+                return self.done(body, tree, use_after(c), False, addition == "");
+            }
+        }
+        return None;
+    }
+
+    # Leaves out what comes after the name, and closes the brackets that are open there.
+    fn cut_rest(self) -> Mended | None {
+        let c = self.cursor;
+        let open = c.brackets(self.unit);
+        if is_before_clause(c, self.unit, open) {
+            return None;
+        }
+        # What there is between the gaps: before the first one, and after each of them.
+        let pieces: list<str> = [c.raw[self.start:c.tokens[c.token].span[2]].decode_lossy()];
+        let mut at = open.len() - 1;
+        while at >= 0 {
+            let last = len(pieces) - 1;
+            match open.shapes[at] {
+                1 => { pieces[last] = pieces[last] + ")"; }
+                2 => { pieces[last] = pieces[last] + "]"; }
+                _ => { pieces.append(" }"); }
+            }
+            at -= 1;
+        }
+        pieces.append("");
+        let chosen = [0 for _ in range(len(pieces) - 1)];
+        for _ in range(MAX_CUT) {
+            let body = filled(pieces, chosen);
+            let tree = self.parse(body);
+            if tree is not None {
+                return self.done(body, tree, use_before_cut(c, self.unit, open), True, False);
+            }
+            if not next_filling(pieces, chosen, self.wrong - self.before.byte_len()) {
+                return None;
+            }
+        }
+        return None;
+    }
+}
+
+fn filled(pieces: list<str>, chosen: list<int>) -> str {
+    let texts = fillings();
+    let parts = [pieces[0]];
+    for i in range(len(chosen)) {
+        parts.append(texts[chosen[i]]);
+        parts.append(pieces[i + 1]);
+    }
+    return "".join(parts);
+}
+
+# Tries something else in the last gap that begins at the byte `wrong` or before it. Returns
+# whether there is anything left to try.
+fn next_filling(pieces: list<str>, chosen: list<int>, wrong: int) -> bool {
+    let texts = fillings();
+    let mut at = pieces[0].byte_len();
+    let mut found = -1;
+    for i in range(len(chosen)) {
+        if at > wrong {
+            break;
+        }
+        found = i;
+        at += texts[chosen[i]].byte_len() + pieces[i + 1].byte_len();
+    }
+    if found < 0 or chosen[found] + 1 == len(texts) {
+        return False;
+    }
+    chosen[found] += 1;
+    return True;
+}
+
+# What `kind` is a word for, before the name of something.
+fn word_of(kind: TokenKind) -> str {
+    match kind {
+        TokenKind.Trait => { return "trait"; }
+        TokenKind.Extern => { return "extern"; }
+        _ => { return "impl"; }
+    }
+}
+
+# The block that `unit` is in, if it is in one.
+fn block_around(c: Cursor, unit: Unit) -> Unit | None {
+    if unit.outer < 0 {
+        return None;
+    }
+    let outer = c.layout.units[unit.outer];
+    return if outer.kind == UnitKind.Block { outer } else { None };
+}
+
+# The header of that block, up to its `{`, and with a `}`.
+fn header_around(c: Cursor, unit: Unit) -> str | None {
+    let outer = block_around(c, unit);
+    if outer is None {
+        return None;
+    }
+    for at in range(outer.word, unit.first) {
+        match c.tokens[at].kind {
+            TokenKind.LBrace => {
+                return c.raw[c.tokens[outer.word].span[1]:c.tokens[at].span[2]].decode_lossy() + " }";
+            }
+            _ => {}
+        }
+    }
+    return None;
+}
+
+# ---- How the name is used ----
+
+# What the word right after the name says.
+fn use_after(c: Cursor) -> Usage {
+    if c.index + 1 >= len(c.near) {
+        return Usage.Read;
+    }
+    let next = c.near[c.index + 1];
+    match next.kind {
+        TokenKind.LParen => { return if next.line_start { Usage.Read } else { Usage.Call }; }
+        _ => { return if assigns(next.kind) { Usage.Store } else { Usage.Read }; }
+    }
+}
+
+fn assigns(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Eq => { return True; }
+        _ => { return aug_assign_op(kind) is not None; }
+    }
+}
+
+# Whether the `(` at `at` begins what is given to a function. After a `>` nobody can tell.
+fn is_call(tokens: list<Token>, at: int) -> bool {
+    if at == 0 or tokens[at].line_start {
+        return False;
+    }
+    match tokens[at - 1].kind {
+        TokenKind.Ident(_) | TokenKind.RParen | TokenKind.RBracket => { return True; }
+        _ => { return False; }
+    }
+}
+
+# How the name is used, when what comes after it is left out. It may be one of several that
+# something is assigned to, in brackets of any depth: `(a, (s.name, b)) = c`.
+fn use_before_cut(c: Cursor, unit: Unit, open: Brackets) -> Usage {
+    let said = use_after(c);
+    if said != Usage.Read {
+        return said;
+    }
+    let tokens = c.near;
+    if c.index + 1 >= len(tokens) {
+        return Usage.Read;
+    }
+    match tokens[c.index + 1].kind {
+        TokenKind.Comma | TokenKind.RParen => {}
+        # `s.name<int>(1)` is a call, and `s.name < 1` is not.
+        TokenKind.Lt => { return if closes_before_call(tokens, c.index + 1) { Usage.Unclear } else { Usage.Read }; }
+        _ => { return Usage.Read; }
+    }
+    let mut layers = open;
+    let mut end = unit.end;
+    if c.is_in_string() {
+        layers = units.brackets_in(tokens, 0, c.index);
+        end = len(tokens);
+    }
+    let mut at = c.index + 1;
+    let mut layer = layers.len() - 1;
+    while True {
+        if layer >= 0 {
+            let shape = layers.shapes[layer];
+            if shape == 2 or shape == 1 and is_call(tokens, layers.at[layer]) {
+                return Usage.Read;
+            }
+        }
+        let (ended, stop) = end_of_layer(tokens, at, end);
+        if ended != Usage.Call {
+            return ended;
+        }
+        # A `(…)` is over there, or something else that lacks its bracket.
+        if layer < 0 or layers.shapes[layer] != 1 {
+            return Usage.Unclear;
+        }
+        at = stop + 1;
+        if at < end {
+            match tokens[at].kind {
+                TokenKind.LParen => {
+                    if not tokens[at].line_start {
+                        return Usage.Unclear;
+                    }
+                }
+                _ => {}
+            }
+        }
+        layer -= 1;
+    }
+    return Usage.Read;
+}
+
+# What comes first from the token `at` on, without what is in further brackets: something is
+# assigned, which is `Unclear`, or the statement is over, which is `Read`, or there is a `)`,
+# which is `Call`, with the number of that.
+fn end_of_layer(tokens: list<Token>, at: int, end: int) -> tuple<Usage, int> {
+    let inner = Brackets.new();
+    for i in range(at, end) {
+        let kind = tokens[i].kind;
+        let shape = units.bracket(kind);
+        if inner.len() > 0 or shape > 0 {
+            if shape >= 0 or inner.counts[-shape] > 0 {
+                inner.follow(kind, i);
+                continue;
+            }
+        }
+        match kind {
+            TokenKind.RParen => { return (Usage.Call, i); }
+            TokenKind.RBracket => { return (Usage.Unclear, i); }
+            TokenKind.Semi | TokenKind.RBrace => { return (Usage.Read, i); }
+            _ => {}
+        }
+        if assigns(kind) {
+            return (Usage.Unclear, i);
+        }
+    }
+    # What is in a bracket that nobody has closed may have been meant for this statement.
+    return (if_open(inner), end);
+}
+
+fn if_open(brackets: Brackets) -> Usage {
+    return if brackets.len() > 0 { Usage.Unclear } else { Usage.Read };
+}
+
+# Whether the `<` at `at` has a `>` with a `(` after it, before the statement is over.
+fn closes_before_call(tokens: list<Token>, at: int) -> bool {
+    let mut depth = 0;
+    for i in range(at, len(tokens) - 1) {
+        match tokens[i].kind {
+            TokenKind.Lt => { depth += 1; }
+            TokenKind.Gt => { depth -= 1; }
+            TokenKind.GtGt => { depth -= 2; }
+            TokenKind.Ident(_) | TokenKind.Dot | TokenKind.Comma | TokenKind.Pipe | TokenKind.KwNone => {}
+            _ => { return False; }
+        }
+        if depth <= 0 {
+            match tokens[i + 1].kind {
+                TokenKind.LParen => { return not tokens[i + 1].line_start; }
+                _ => { return False; }
+            }
+        }
+    }
+    return False;
+}
+
+# Whether one of the brackets around the name goes on with a `for`, as that of a comprehension.
+# Without it a variable would have another meaning, or none. A `for` after a `;` is a statement,
+# but only in the brackets that have the `;`.
+fn is_before_clause(c: Cursor, unit: Unit, open: Brackets) -> bool {
+    # Those of the bodies in which the name is, that may go on with a loop.
+    let bodies = if unit.kind == UnitKind.Block { 2 } else { 1 };
+    let mut own = 0;
+    while own < min(bodies, open.len()) and open.shapes[own] == 3 {
+        own += 1;
+    }
+    let around = Brackets(shapes=open.shapes + [], at=open.at + [], counts=open.counts + []);
+    let is_over = [False for _ in range(open.len())];
+    # How many of those around the name are still open.
+    let mut left = open.len();
+    let mut at = c.token + 1;
+    while at < unit.end and left > own {
+        let kind = c.tokens[at].kind;
+        let is_layer = around.len() == left;
+        match kind {
+            TokenKind.For => {
+                if is_layer and not is_over[left - 1] {
+                    return True;
+                }
+            }
+            TokenKind.Semi => {
+                if is_layer {
+                    is_over[left - 1] = True;
+                }
+            }
+            _ => { around.follow(kind, at); }
+        }
+        left = min(left, around.len());
+        at += 1;
+    }
+    return False;
+}
+
+# Makes the declaration around `c` into one without a syntax error, or returns `None`.
+pub fn mend(c: Cursor) -> Mended | None {
+    let unit = c.unit();
+    if unit is None {
+        return None;
+    }
+    let (mut before, mut after) = ("", "");
+    let outer = block_around(c, unit);
+    if outer is not None {
+        before = f"{word_of(c.tokens[outer.word].kind)} A {{\n";
+        after = "\n}";
+    }
+    let mending = Mending(
+        cursor=c,
+        unit=unit,
+        start=c.tokens[unit.first].span[1],
+        end=c.tokens[unit.end - 1].span[2],
+        before=before,
+        after=after,
+        parses=0,
+        bytes=0,
+        wrong=-1,
+    );
+    let kept = mending.keep_rest();
+    return if kept is None { mending.cut_rest() } else { kept };
+}

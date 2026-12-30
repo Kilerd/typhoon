@@ -122,6 +122,14 @@ impl Answer {
         }
     }
 
+    pub fn bool_at(self, name: str, value: bool) {
+        self.key(name);
+        let length = if value { 4 } else { 5 };
+        if self.value(length) {
+            self.w.bool(value);
+        }
+    }
+
     pub fn str_at(self, name: str, value: str) {
         self.key(name);
         if self.value(quoted_length(value)) {

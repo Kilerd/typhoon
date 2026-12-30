@@ -1,0 +1,293 @@
+# Which declaration each word of a file belongs to, as far as the words alone can tell,
+# whatever mistakes there are in it.
+#
+# A declaration begins with a word such as `fn` at the start of a line. It is over where another
+# one begins that is not further to the right, or at a `}` that is not. While a bracket is
+# missing nothing but the indentation can tell that, so in a file with another layout a
+# declaration may be cut at the wrong place. Whoever takes it out parses it, and sees that.
+
+import lexer.token.Token;
+import lexer.token.TokenKind;
+
+const NEW_LINE: int = 0x0A;
+
+pub enum UnitKind {
+    Function
+    # A `struct`, a `union` or an `enum`, also with an attribute before it.
+    Type
+    # An `impl`, a `trait` or an `extern`, which has declarations in it.
+    Block
+    Const
+    Import
+}
+
+pub struct Unit {
+    kind: UnitKind
+    # The numbers of its first word, of the one that says what it is, and of the one after it.
+    first: int
+    word: int
+    end: int
+    # In how many bytes from the start of the line it begins.
+    indent: int
+    # The unit that it is in, or -1.
+    outer: int
+}
+
+pub struct Layout {
+    units: list<Unit>
+    # The innermost unit of each token, or -1.
+    owners: list<int>
+}
+
+fn is_ident(kind: TokenKind, name: str) -> bool {
+    match kind {
+        TokenKind.Ident(found) => { return name == "" or found == name; }
+        _ => { return False; }
+    }
+}
+
+fn kind_at(tokens: list<Token>, at: int) -> TokenKind {
+    return tokens[min(at, len(tokens) - 1)].kind;
+}
+
+# What the word says that a declaration begins with, or `None` if it does not begin one. In a
+# body, `const if`, `struct =>` and the like may be at the start of a line as well.
+fn kind_of(tokens: list<Token>, word: int) -> UnitKind | None {
+    let next = kind_at(tokens, word + 1);
+    match kind_at(tokens, word) {
+        TokenKind.Fn => { return UnitKind.Function; }
+        TokenKind.Impl | TokenKind.Trait | TokenKind.Extern => { return UnitKind.Block; }
+        TokenKind.Import => { return UnitKind.Import; }
+        TokenKind.Struct | TokenKind.Union | TokenKind.Enum => {
+            match next {
+                TokenKind.FatArrow | TokenKind.Pipe => { return None; }
+                _ => { return UnitKind.Type; }
+            }
+        }
+        TokenKind.Const => {
+            if is_ident(next, "") {
+                match kind_at(tokens, word + 2) {
+                    TokenKind.Colon => { return UnitKind.Const; }
+                    _ => { return None; }
+                }
+            }
+            return None;
+        }
+        TokenKind.At => {
+            return if is_ident(next, "derive") or is_ident(next, "link") { UnitKind.Type } else { None };
+        }
+        _ => { return None; }
+    }
+}
+
+# The unit that begins with the token `at`, the first one of its line, if one does.
+fn unit_at(tokens: list<Token>, at: int, indent: int, outer: int) -> Unit | None {
+    let mut word = at;
+    let mut kind = kind_of(tokens, at);
+    match tokens[at].kind {
+        TokenKind.Pub => {
+            word = at + 1;
+            let said = kind_of(tokens, word);
+            kind = if said is None { UnitKind.Type } else { said };
+        }
+        _ => {}
+    }
+    if kind is None {
+        return None;
+    }
+    return Unit(kind=kind, first=at, word=word, end=len(tokens) - 1, indent=indent, outer=outer);
+}
+
+# In how many bytes from the start of its line the byte `start` is.
+pub fn indent_of(raw: bytes, start: int) -> int {
+    let mut at = start;
+    while at > 0 and raw[at - 1] != NEW_LINE {
+        at -= 1;
+    }
+    return start - at;
+}
+
+# The state of one walk over the tokens of a file.
+struct Walk {
+    raw: bytes
+    tokens: list<Token>
+    layout: Layout
+    # The units that are not over yet, each with the number of its brackets that are open, and
+    # whether it is still in its first line.
+    open: list<int>
+    depths: list<int>
+    one_line: list<bool>
+}
+
+impl Walk {
+    fn top(self) -> int {
+        return if len(self.open) == 0 { -1 } else { self.open[len(self.open) - 1] };
+    }
+
+    fn close(self, end: int) {
+        self.layout.units[self.top()].end = end;
+        let _ = self.open.pop();
+        let _ = self.depths.pop();
+        let _ = self.one_line.pop();
+    }
+
+    # The token `at` is the first one of its line. Returns whether it ends a unit itself.
+    fn begin_line(self, at: int) -> bool {
+        let units = self.layout.units;
+        let mut is_brace = False;
+        let mut begins = kind_of(self.tokens, at) is not None;
+        match self.tokens[at].kind {
+            TokenKind.RBrace => { is_brace = True; }
+            TokenKind.Pub => { begins = True; }
+            _ => {}
+        }
+        if is_brace or begins {
+            let indent = indent_of(self.raw, self.tokens[at].span[1]);
+            while self.top() >= 0 and units[self.top()].indent > indent {
+                self.close(at);
+            }
+            if self.top() >= 0 and units[self.top()].indent == indent {
+                if is_brace {
+                    self.layout.owners[at] = self.top();
+                    self.close(at + 1);
+                    return True;
+                }
+                self.close(at);
+            }
+            let unit = unit_at(self.tokens, at, indent, self.top());
+            if unit is not None {
+                self.open.append(len(units));
+                self.depths.append(0);
+                self.one_line.append(True);
+                units.append(unit);
+                return False;
+            }
+        }
+        self.end_import(at);
+        if self.top() >= 0 {
+            self.one_line[len(self.one_line) - 1] = False;
+        }
+        return False;
+    }
+
+    # An `import` without a `;` goes no further than its line, unless there is a dot at the end.
+    fn end_import(self, at: int) {
+        if self.top() < 0 or self.layout.units[self.top()].kind != UnitKind.Import {
+            return;
+        }
+        match self.tokens[at - 1].kind {
+            TokenKind.Dot => {}
+            _ => { self.close(at); }
+        }
+    }
+
+    # What the token `at` does to the innermost unit.
+    fn follow(self, at: int) {
+        let top = self.top();
+        if top < 0 {
+            return;
+        }
+        let last = len(self.depths) - 1;
+        match self.tokens[at].kind {
+            TokenKind.LBrace | TokenKind.LParen | TokenKind.LBracket => { self.depths[last] += 1; }
+            TokenKind.RParen | TokenKind.RBracket => { self.depths[last] = max(0, self.depths[last] - 1); }
+            TokenKind.RBrace => {
+                self.depths[last] = max(0, self.depths[last] - 1);
+                if self.depths[last] == 0 and self.one_line[last] {
+                    self.close(at + 1);
+                }
+            }
+            TokenKind.Semi => {
+                let kind = self.layout.units[top].kind;
+                if self.depths[last] == 0 and kind != UnitKind.Type and kind != UnitKind.Block {
+                    self.close(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+# The units of the file that is `raw`, whose words are `tokens`.
+pub fn layout_of(raw: bytes, tokens: list<Token>) -> Layout {
+    let owners = [-1 for _ in tokens];
+    let walk = Walk(
+        raw=raw,
+        tokens=tokens,
+        layout=Layout(units=[], owners=owners),
+        open=[],
+        depths=[],
+        one_line=[],
+    );
+    # The last token is the end of the file.
+    for at in range(len(tokens) - 1) {
+        if tokens[at].line_start and walk.begin_line(at) {
+            continue;
+        }
+        owners[at] = walk.top();
+        walk.follow(at);
+    }
+    owners[len(tokens) - 1] = walk.top();
+    return walk.layout;
+}
+
+# ---- Brackets ----
+
+# 1 for `(`, 2 for `[`, 3 for `{`, the same less than 0 for the one that closes it, or 0.
+pub fn bracket(kind: TokenKind) -> int {
+    match kind {
+        TokenKind.LParen => { return 1; }
+        TokenKind.LBracket => { return 2; }
+        TokenKind.LBrace => { return 3; }
+        TokenKind.RParen => { return -1; }
+        TokenKind.RBracket => { return -2; }
+        TokenKind.RBrace => { return -3; }
+        _ => { return 0; }
+    }
+}
+
+# The brackets that are open at some place, the innermost one last.
+pub struct Brackets {
+    # Which one each is, as in `bracket`, and the number of its token.
+    shapes: list<int>
+    at: list<int>
+    # How many there are of each.
+    counts: list<int>
+}
+
+impl Brackets {
+    pub fn new() -> Self {
+        return Brackets(shapes=[], at=[], counts=[0, 0, 0, 0]);
+    }
+
+    pub fn len(self) -> int {
+        return len(self.shapes);
+    }
+
+    # Goes over the token `at`. A bracket that closes one further out closes all that are in
+    # that one, and a bracket that closes nothing does not count.
+    pub fn follow(self, kind: TokenKind, at: int) {
+        let shape = bracket(kind);
+        if shape > 0 {
+            self.shapes.append(shape);
+            self.at.append(at);
+            self.counts[shape] += 1;
+        } else if shape < 0 and self.counts[-shape] > 0 {
+            let mut last = 0;
+            while last != -shape {
+                last = self.shapes.pop();
+                let _ = self.at.pop();
+                self.counts[last] -= 1;
+            }
+        }
+    }
+}
+
+# The brackets that are open after the tokens from `first` up to, but without, `end`.
+pub fn brackets_in(tokens: list<Token>, first: int, end: int) -> Brackets {
+    let found = Brackets.new();
+    for at in range(first, end) {
+        found.follow(tokens[at].kind, at);
+    }
+    return found;
+}
