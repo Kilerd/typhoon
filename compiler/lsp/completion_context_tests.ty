@@ -283,30 +283,6 @@ fn test_units() {
     );
 }
 
-# The names that a file has from its words.
-fn check_declared(text: str, expected: str) {
-    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
-    let names = units.declared_in(tokens, layout(text), 0, len(tokens) - 1);
-    check_text(" ".join(names), expected, f"the names in {repr(text)}");
-}
-
-fn test_declared() {
-    let text = "import a.b as c;\npub const D: int = 1;\n@derive(Eq)\nstruct E { f: int }\nunion G { H }\nenum I { J }";
-    check_declared(text, "a b c D E G I");
-    check_declared("pub trait K {\n    fn l(self);\n    pub fn m(self) { n(o); }\n}\nextern p {\n    fn q(r: int);\n}", "K p");
-    check_declared("fn s<T>(u: V) -> W {\n    let x = y;\n    const for z in a {}\n    const if b {}\n    struct => {}\n}", "s");
-    check_declared("import a.b\nc.d = e;\npub f g(h);\nfn (i);\nstruct\nfn", "a b c d e f g");
-    # Two of them in one line, and one in a block that is over already, or that has none of it.
-    check_declared("fn a() {} fn b() {}\nimpl C { fn d() {} }", "a b d");
-    check_declared("impl A {\n    fn b() {\n  } }\n    fn c() {}", "c");
-    check_declared("impl A {\n    fn b() {\n    fn c() {}\n}\nfn d() {}\n    fn e() {}", "d e");
-    check_declared("fn a() {\n    fn b() {}\n}\nimpl C\n    fn d() {}", "a b d");
-    for name in ["str", "print", "Result", "c_int", "i8", "Eq", "Self"] {
-        check_true(units.is_builtin(name), f"{name} means something");
-    }
-    check_true(not units.is_builtin("std") and not units.is_builtin("main"), "these do not");
-}
-
 fn test_brackets() {
     let text = "( [ { ) ] ( } { ] (";
     let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
@@ -330,6 +306,5 @@ pub fn run() {
     test_words();
     test_imports();
     test_units();
-    test_declared();
     test_brackets();
 }

@@ -11,6 +11,7 @@ import diag.types as diag_types;
 import lexer.token.Token;
 import lexer.token.TokenKind;
 import lsp.completion_context.Cursor;
+import lsp.completion_declared as declared;
 import lsp.completion_unit as units;
 import lsp.completion_unit.Brackets;
 import lsp.completion_unit.Unit;
@@ -146,17 +147,21 @@ impl Mending {
     }
 
     # Whether another declaration would go with what comes after the name, as one in the same line.
-    # Then its name would be nowhere, or mean something else.
-    fn loses_a_name(self) -> bool {
-        let c = self.cursor;
-        return len(units.declared_in(c.tokens, c.layout, c.token + 1, self.unit.end)) > 0;
+    # Then its name would be nowhere, or mean something else. `open` are the brackets around the
+    # name. In front of a block, the methods there do not matter.
+    fn loses_a_name(self, open: Brackets) -> bool {
+        let (c, unit) = (self.cursor, self.unit);
+        if open.counts[3] > 0 and declared.is_any_in(c.tokens, c.token + 1, unit.end) {
+            return True;
+        }
+        return len(declared.names_in(c.raw, c.tokens, c.layout, unit, c.token + 1, unit.end)) > 0;
     }
 
     # Leaves out what comes after the name, and closes the brackets that are open there.
     fn cut_rest(self) -> Mended | None {
         let c = self.cursor;
         let open = c.brackets(self.unit);
-        if is_before_clause(c, self.unit, open) or self.loses_a_name() {
+        if is_before_clause(c, self.unit, open) or self.loses_a_name(open) {
             return None;
         }
         # What there is between the gaps: before the first one, and after each of them.

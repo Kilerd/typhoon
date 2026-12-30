@@ -19,6 +19,7 @@ import loader.tests as loader_tests;
 import lsp.change_tests;
 import lsp.completion_blank_tests;
 import lsp.completion_context_tests;
+import lsp.completion_declared_tests;
 import lsp.completion_edit_tests;
 import lsp.completion_file_tests;
 import lsp.completion_import_tests;
@@ -561,6 +562,7 @@ fn run_self_test() {
     edits_tests.run_lsp_edits_self_test();
     trial_tests.run_lsp_trial_self_test();
     completion_context_tests.run();
+    completion_declared_tests.run();
     scope_tests.run();
     completion_blank_tests.run();
     completion_tests.run();

@@ -8,12 +8,14 @@
 
 import ast.items.ImportDecl;
 import ast.items.ImportKind;
+import ast.items.Item;
 import ast.items.Module;
 import diag.types as diag_types;
 import diag.types.Diagnostic;
 import lexer.mod as lexer;
 import lexer.token.Token;
 import lexer.token.TokenKind;
+import lsp.completion_declared as declared;
 import lsp.completion_unit as units;
 import lsp.completion_unit.Layout;
 import lsp.completion_unit.Unit;
@@ -32,7 +34,7 @@ struct Page {
     layout: Layout
     # The bytes that go, from one to another.
     spans: list<tuple<int, int>>
-    # What was declared there, or bound by an `import`.
+    # What the words there declare.
     names: list<str>
     # The units that are looked after.
     seen: set<int>
@@ -84,23 +86,21 @@ impl Page {
         return low;
     }
 
-    # Takes out the tokens from `first` up to, but without, `end`, whatever they are.
-    fn cut(self, first: int, end: int) {
-        for name in units.declared_in(self.tokens, self.layout, first, end) {
+    # Takes out the tokens from `first` up to, but without, `end`, which are in `unit` or in none.
+    fn cut(self, unit: Unit | None, first: int, end: int) {
+        for name in declared.names_in(self.raw, self.tokens, self.layout, unit, first, end) {
             self.names.append(name);
         }
-        self.cut_known(first, end);
+        self.leave_out(first, end);
     }
 
-    # The same where it is known what is declared there.
-    fn cut_known(self, first: int, end: int) {
+    fn leave_out(self, first: int, end: int) {
         self.spans.append((self.tokens[first].span[1], self.tokens[end - 1].span[2]));
     }
 
-    # Takes out the `import` that begins at the byte `start` and ends at `end`, and its `;`. It has
-    # no mistake in its syntax and gives something the name `name`.
-    fn cut_import(self, start: int, end: int, name: str) {
-        self.names.append(name);
+    # Takes out the `import` that begins at the byte `start` and ends at `end`, and its `;`. The
+    # parser has understood it, so nobody has to look for names in it.
+    fn cut_import(self, start: int, end: int) {
         let first = self.token_at(start);
         let mut last = first;
         while last + 1 < len(self.tokens) and self.tokens[last + 1].span[1] < end {
@@ -110,7 +110,7 @@ impl Page {
             TokenKind.Semi => { last += 1; }
             _ => {}
         }
-        self.cut_known(first, last + 1);
+        self.leave_out(first, last + 1);
     }
 
     # Takes out what has the error at the byte `at`: of a function its body, if there is still
@@ -137,11 +137,11 @@ impl Page {
         if unit.kind == UnitKind.Function {
             let open = self.body_of(unit);
             if open >= 0 and open + 2 < unit.end {
-                self.cut(open + 1, unit.end - 1);
+                self.cut(unit, open + 1, unit.end - 1);
                 return;
             }
         }
-        self.cut(unit.first, unit.end);
+        self.cut(unit, unit.first, unit.end);
     }
 
     # The unit in which something is wrong when that is seen at `token`, or -1. Where one begins,
@@ -197,17 +197,13 @@ impl Page {
         while end < len(owners) and owners[end] < 0 {
             end += 1;
         }
-        self.cut(first, end);
+        self.cut(None, first, end);
     }
 
     # The text without what goes, or `None` if that may not go, or if nothing does. The bytes from
-    # `keep` on have to stay, if that is one of them.
-    fn result(self, keep: int) -> str | None {
-        for name in self.names {
-            if units.is_builtin(name) {
-                return None;
-            }
-        }
+    # `keep` on have to stay, if that is one of them. `module` is what the parser has made of the
+    # text.
+    fn result(self, module: Module, keep: int) -> str | None {
         let mut changes = False;
         let out = self.raw[:];
         for span in self.spans {
@@ -222,8 +218,30 @@ impl Page {
                 }
             }
         }
-        return if changes { out.decode_lossy() } else { None };
+        if not changes {
+            return None;
+        }
+        for name in self.names + lost_names(module, out) {
+            if declared.is_builtin(name) {
+                return None;
+            }
+        }
+        return out.decode_lossy();
     }
+}
+
+# The names that `module` gives, and that are not in `out` any more. The parser goes on after some
+# mistakes, as after a constant without `const`, and what it has understood then is a name, too.
+fn lost_names(module: Module, out: bytes) -> list<str> {
+    let given = [item.binding() for item in module.imports];
+    for item in module.items {
+        match item {
+            # What it is for has its name from elsewhere.
+            Item.Impl(_) => {}
+            _ => { given.append(item.name()); }
+        }
+    }
+    return [name.name for name in given if out[name.span[1]] == SPACE];
 }
 
 # What a file says when it is parsed on its own: where each error is, and what it is.
@@ -270,13 +288,13 @@ impl Blanks {
             if (at, diag.message) in own {
                 page.cut_error(at);
             } else if item is not None {
-                page.cut_import(item.span[1], item.span[2], item.binding().name);
+                page.cut_import(item.span[1], item.span[2]);
             } else {
                 # Something that the loader does not allow, such as two files that need each other.
                 return None;
             }
         }
         self.has_any = True;
-        return page.result(keep);
+        return page.result(module, keep);
     }
 }

@@ -244,6 +244,14 @@ fn test_declarations() {
     check("fn f() { let x = s.█ } import a;", "cut read fn f() { let x = s.█; }");
     check("fn f() {\n    g(s.█\n        fn h() {}", "nothing");
     check("fn f() { let a = (s.█; const for b in c {} }", "cut read fn f() { let a = (s.█); }");
+    # Methods are lost as well, but not in front of all of them.
+    check("impl S { fn a(self) { self.█ fn b(self) {} }", "nothing");
+    check("impl S {\n    fn a(self) { self.█ fn b(self) {}\n}", "nothing");
+    check("impl █ x {\n    fn a(self) {}\n}", "cut read impl █ {}");
+    # A constant without its keyword is a declaration, too, but not a statement in the same body.
+    check("fn f() {\n    s.a█\nb: int = 1;", "nothing");
+    check("fn f() { g(s.a█\nlet b = 1;", "nothing");
+    check("fn f() {\n    g(s.a█\n    b = 1;\n    let c = 1;\n}", "cut read fn f() {/    g(s.█) }");
 }
 
 # So many brackets are more than the parser takes, and they are closed at once.

@@ -8,8 +8,6 @@
 
 import lexer.token.Token;
 import lexer.token.TokenKind;
-import sema.builtin_members;
-import stdsrc.mod as stdsrc_mod;
 
 const NEW_LINE: int = 0x0A;
 
@@ -33,7 +31,7 @@ pub struct Unit {
     indent: int
     # The unit that it is in, or -1.
     outer: int
-    # Whether that is a block whose `{` is still open, so that this is no name of the file.
+    # Whether it is in braces that are still open, so that it is no name of the file.
     is_member: bool
 }
 
@@ -43,18 +41,18 @@ pub struct Layout {
     owners: list<int>
 }
 
-impl Layout {
-    # Whether the token `at` is the word for a declaration that is no name of the file.
-    fn is_member(self, at: int) -> bool {
-        let owner = self.owners[at];
-        return owner >= 0 and self.units[owner].word == at and self.units[owner].is_member;
-    }
-}
-
 fn is_ident(kind: TokenKind, name: str) -> bool {
     match kind {
         TokenKind.Ident(found) => { return name == "" or found == name; }
         _ => { return False; }
+    }
+}
+
+# The name that the token `at` is, if it is one.
+pub fn name_at(tokens: list<Token>, at: int) -> str | None {
+    match kind_at(tokens, at) {
+        TokenKind.Ident(name) => { return name; }
+        _ => { return None; }
     }
 }
 
@@ -137,9 +135,12 @@ struct Walk {
     open: list<int>
     depths: list<int>
     one_line: list<bool>
-    # How many more `{` than `}` there were, and how many where each of these units begins.
+    # How many more `{` than `}` there were, and how many where the first of these units begins.
     braces: int
-    bases: list<int>
+    base: int
+    # The first of these numbers for each unit that there is, and whether no `}` was too much.
+    inside: list<int>
+    is_matched: bool
 }
 
 impl Walk {
@@ -152,16 +153,6 @@ impl Walk {
         let _ = self.open.pop();
         let _ = self.depths.pop();
         let _ = self.one_line.pop();
-        let _ = self.bases.pop();
-    }
-
-    # Whether the innermost unit is a block that has begun and is not over.
-    fn is_in_block(self) -> bool {
-        let top = self.top();
-        if top < 0 or self.layout.units[top].kind != UnitKind.Block {
-            return False;
-        }
-        return self.braces > self.bases[len(self.bases) - 1];
     }
 
     # The token `at` is the first one of its line. Returns whether it ends a unit itself.
@@ -187,12 +178,16 @@ impl Walk {
                 }
                 self.close(at);
             }
-            let unit = unit_at(self.tokens, at, indent, self.top(), self.is_in_block());
+            let is_member = self.top() >= 0 and self.braces > self.base;
+            let unit = unit_at(self.tokens, at, indent, self.top(), is_member);
             if unit is not None {
+                if self.top() < 0 {
+                    self.base = self.braces;
+                }
                 self.open.append(len(units));
                 self.depths.append(0);
                 self.one_line.append(True);
-                self.bases.append(self.braces);
+                self.inside.append(self.braces);
                 units.append(unit);
                 return False;
             }
@@ -253,7 +248,9 @@ pub fn layout_of(raw: bytes, tokens: list<Token>) -> Layout {
         depths=[],
         one_line=[],
         braces=0,
-        bases=[],
+        base=0,
+        inside=[],
+        is_matched=True,
     );
     # The last token is the end of the file.
     for at in range(len(tokens) - 1) {
@@ -263,6 +260,7 @@ pub fn layout_of(raw: bytes, tokens: list<Token>) -> Layout {
             walk.braces += 1;
         } else if shape == -3 {
             walk.braces -= 1;
+            walk.is_matched = walk.is_matched and walk.braces >= 0;
         }
         if not is_over {
             owners[at] = walk.top();
@@ -270,45 +268,13 @@ pub fn layout_of(raw: bytes, tokens: list<Token>) -> Layout {
         }
     }
     owners[len(tokens) - 1] = walk.top();
-    return walk.layout;
-}
-
-# ---- Names ----
-
-# The names that the file has from the tokens from `first` up to, but without, `end`: what is
-# declared there, and all that an `import` says, since with a mistake in it nobody knows which name
-# it gives. The same goes for what is `pub` and nothing that there is.
-pub fn declared_in(tokens: list<Token>, layout: Layout, first: int, end: int) -> list<str> {
-    let names: list<str> = [];
-    let mut takes_all = False;
-    for at in range(first, end) {
-        match tokens[at].kind {
-            TokenKind.Import | TokenKind.Pub => { takes_all = True; }
-            TokenKind.Semi | TokenKind.LParen | TokenKind.LBrace => { takes_all = False; }
-            TokenKind.Fn
-            | TokenKind.Struct
-            | TokenKind.Union
-            | TokenKind.Enum
-            | TokenKind.Trait
-            | TokenKind.Extern
-            | TokenKind.Const => {
-                takes_all = False;
-                match kind_at(tokens, at + 1) {
-                    TokenKind.Ident(name) => { if not layout.is_member(at) { names.append(name); } }
-                    _ => {}
-                }
-            }
-            TokenKind.Ident(name) => { if takes_all { names.append(name); } }
-            _ => {}
+    if walk.is_matched and walk.braces == 0 {
+        # Then the braces say what is in what, however far right it is.
+        for i in range(len(walk.inside)) {
+            walk.layout.units[i].is_member = walk.inside[i] > 0;
         }
     }
-    return names;
-}
-
-# Whether `name` means something where nobody declares it. If a declaration of it goes, the name
-# does not become unknown, but means that.
-pub fn is_builtin(name: str) -> bool {
-    return builtin_members.is_known(name) or stdsrc_mod.invalid_import_segment_reason(name) is not None;
+    return walk.layout;
 }
 
 # ---- Brackets ----

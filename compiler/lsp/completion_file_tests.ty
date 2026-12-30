@@ -154,13 +154,26 @@ fn wrong_elsewhere(files: Files) -> Result<None, str> {
     want_text(str_.text(), "…", "a builtin name")?;
     let text = told_in_file(play, "main.ty", "import missing.f as text;\nfn main() { text(1).█ }");
     want_text(text.text(), "…", "no name")?;
-    for lost in ["import std.time; import std.fs as str c;", "import std.time; fn str(a b) {}", "fn g() {\n x } fn str(a b) {}"] {
+    for lost in [
+        "import std.time; import std.fs as str c;",
+        "import std.time; fn str(a b) {}",
+        "fn g() {\n x } fn str(a b) {}",
+        "str: int = 1;",
+        "let str = 1;",
+    ] {
         let told = told_in_file(play, "main.ty", f"{lost}\nfn main() {{ str(1).█ }}");
         want_text(told.text(), "…", f"a builtin name in {repr(lost)}")?;
     }
     # The same after the cursor.
     let after = told_in_file(play, "main.ty", "fn main() { let a = (str(1).█ } fn str(a: int) {}");
     want_text(after.text(), "…", "a builtin name in the same line")?;
+    let below = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█\nstr: int = 1;\n");
+    want_text(below.text(), "…", "a builtin name in the next line")?;
+    # A name that is lost and means nothing else, and the name of a method, are no reason to say nothing.
+    for lost in ["size: int = 1;", "impl S { fn len(self) { let = 1; } }", "impl S { fn a(self) {} fn str(a b) {} } fn g() {}"] {
+        let told = told_in_file(play, "main.ty", f"{lost}\nstruct S {{ x: int }}\nfn main(s: S) {{ s.█ }}");
+        want_text(told.text(), "x …", f"what is there without {repr(lost)}")?;
+    }
     # A file and a directory that are both the module.
     files.make(["both.ty = pub fn x() {}", "both/x.ty = pub fn y() {}"])?;
     let both = told_in_file(play, "main.ty", f"import both;\n{source}");

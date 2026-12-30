@@ -8,6 +8,7 @@ import loader.provider.SourceProvider;
 import lsp.completion_blank.Blanks;
 import lsp.tests_support.check_int;
 import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
 import stdsrc.mod.StdSources;
 
 # `text` with a `~` for each byte that is gone in `rest`. Nothing may move.
@@ -63,6 +64,8 @@ fn test_functions() {
     check("fn a() {\nfn b() {}", "~~ ~~~ ~/fn b() {}");
     check("fn a() {}\nfn b() {\n    c(;\n", "fn a() {}/~~ ~~~ ~/    ~~~/");
     check("  fn a() {\nfn b() {}", "  ~~ ~~~ ~/fn b() {}");
+    # There is no word that could go.
+    check("$", "nothing");
     # What is wrong further on is only looked at when that is gone.
     check("fn a() {\nfn b() { let; }", "~~ ~~~ ~/fn b() { let; } => ~~ ~~~ ~/fn b() { ~~~~ }");
     check("struct A {\nfn b() {}\nfn c() {}", "~~~~~~ ~ ~/fn b() {}/fn c() {}");
@@ -124,6 +127,15 @@ fn test_refused() {
     check("impl A {\n    fn len(a b) {}\n    fn c() {}\n}\nstruct A {}", "impl A {/    ~~ ~~~~~ ~~ ~~/    fn c() {}/}/struct A {}");
     check("impl A {\n    fn c() {\n    } }\n    fn len(a b) {}\nstruct A {}", "nothing");
     check("impl A {\n    fn c() {\n    } }\n    fn other(a b) {}\nstruct A {}", "impl A {/    fn c() {/    } }/    ~~ ~~~~~~~ ~~ ~~/struct A {}");
+    # If each brace has its other one, these say what is in a block, and otherwise it is how far right it is.
+    check("impl A {\nfn len(a b) {}\n}\nstruct A {}", "impl A {/~~ ~~~~~ ~~ ~~/}/struct A {}");
+    check("impl A {\nfn len(a b) {}\nstruct A {}", "nothing");
+    # Methods in the line of the block are none of the file either, but what is after the block is.
+    check("impl A { fn len(self) { let = 1; } }\nstruct A {}", "~~~~ ~ ~ ~~ ~~~~~~~~~ ~ ~~~ ~ ~~ ~ ~/struct A {}");
+    check("impl A { fn b(self) {} pub fn len(self c) {} }\nstruct A {}", "~~~~ ~ ~ ~~ ~~~~~~~ ~~ ~~~ ~~ ~~~~~~~~ ~~ ~~ ~/struct A {}");
+    check("impl A { fn b(self) {} } fn len(a b) {}\nstruct A {}", "nothing");
+    check("impl A { fn b(self) {} } fn other(a b) {}\nstruct A {}", "impl A { fn b(self) {} } ~~ ~~~~~~~ ~~ ~~/struct A {}");
+    check("impl len {\n    a b\n}\nstruct A {}", "~~~~ ~~~ ~/    ~ ~/~/struct A {}");
     let text = "fn a() { let = 1; }\nfn b() { c(; }\n";
     check_text(cleaned(text, 9), "nothing", "what is asked about is in there");
     check_text(cleaned(text, 8), "fn a() { ~~~ ~ ~~ }/fn b() { ~~~ }/", "it is before that");
@@ -131,8 +143,50 @@ fn test_refused() {
     check_text(cleaned(text, 16), "nothing", "it is the last of it");
 }
 
+# What lacks its keyword, or has a wrong one, gives something a name, too, whether the parser makes
+# anything of it or not.
+fn test_unusual() {
+    for text in [
+        "NAME: int = 1;",
+        "NAME: int;",
+        "NAME = 1;",
+        "other, NAME = 1, 2;",
+        "let NAME = 1;",
+        "let (other, mut NAME) = (1, 2);",
+        "class NAME {}",
+        "def NAME(x):\n    return x",
+        "from other import NAME;",
+        "1 + 2; NAME: int = 1;",
+        "fn a() {\n    x }\nNAME: int = 1;",
+        "fn a() {\n    x }\nlet NAME = (;",
+        "fn a() {\n    x;\nNAME: int = 1;",
+        "const A: int = (\nNAME: int = 1;",
+        "class A { NAME: int = 1 }\nNAME: int = 1;",
+    ] {
+        let gone = cleaned(text.replace("NAME", "repr") + "\nfn b() {}", -1);
+        check_true(gone.endswith("nothing"), f"{repr(text)} is not taken out: {gone}");
+        let other = cleaned(text.replace("NAME", "size") + "\nfn b() {}", -1);
+        check_true(other.endswith("/fn b() {}"), f"with a name that nobody has, {repr(text)} is: {other}");
+    }
+    # These give nothing that name.
+    for text in [
+        "repr(1);",
+        "size(repr=1);",
+        "class A:\n    repr = 1",
+        "def a(x):\n    repr = x\n    return repr",
+        "a = {\n    repr: 1,\n}",
+        "fn a(x: int) { repr = 1; let = 2; }",
+        "fn a(\n    repr: int,\n    b c,\n) {}",
+        "struct A { repr: int, b c }",
+    ] {
+        let gone = cleaned(text + "\nfn b() {}", -1);
+        check_true(gone.endswith("/fn b() {}"), f"{repr(text)} can be taken out: {gone}");
+    }
+}
+
 pub fn run() {
     test_functions();
     test_others();
     test_refused();
+    test_unusual();
 }
