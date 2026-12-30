@@ -41,6 +41,8 @@ pub const ALLOC_ATOMIC: str = "declare noalias ptr @ty_alloc_atomic(i64) allocki
 pub const ALLOC_FIXED: str = "declare noalias ptr @ty_alloc_fixed(i64) allockind(\"alloc,zeroed\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind";
 pub const ALLOC_FIXED_ATOMIC: str = "declare noalias ptr @ty_alloc_fixed_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind";
 
+pub const CLEAR_BYTES: str = "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)";
+
 # ---- Arithmetic ----
 
 pub const INT_POW: str = "declare i64 @ty_int_pow(i64, i64) nounwind";

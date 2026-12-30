@@ -7,6 +7,7 @@ import codegen.m1_support.check_text;
 import codegen.mod as codegen_mod;
 import codegen.print.PrintContext;
 import codegen.state.Emitter;
+import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirProgram;
@@ -148,6 +149,7 @@ fn count_marks_text() -> str {
         "",
         "key.found.12:",
         "  %t26 = load i64, ptr %t23, align 8",
+        "  store i64 zeroinitializer, ptr %t23, align 8",
         "  %t27 = add i64 %t19, %t26",
         "  ret i64 %t27",
         "}",
@@ -167,6 +169,112 @@ fn test_enum_keys() {
         }
     }
     hir.fail("keys of a pure `enum`: no function `count`");
+}
+
+# What clears the place `%p` of a value that was taken out of a table. A value
+# that is one LLVM scalar is overwritten. Of a struct every byte is cleared, those
+# that belong to no member included: as many as the table gives to a value.
+fn test_taken_values() {
+    let types = TypeArena.new();
+    hir.declare_struct(types, "Plain", [("n", TYPE_INT)]);
+    hir.declare_union(types, "Word", [("Nothing", []), ("Text", [TYPE_STR])]);
+    hir.declare_union(types, "Tree", [("Leaf", []), ("Node", [types.enum_ty(1), types.enum_ty(1)])]);
+    hir.declare_union(types, "Mark", [("Red", []), ("Blue", [])]);
+    types.freeze_layouts();
+    let mixed = types.tuple_of([TYPE_BOOL, TYPE_STR, TYPE_INT]);
+    let rows = [
+        (TYPE_INT, "i64", 8, 8),
+        (TYPE_FLOAT, "double", 8, 8),
+        (TYPE_BOOL, "i8", 1, 1),
+        (TYPE_STR, "ptr", 8, 8),
+        (types.list_of(TYPE_INT), "ptr", 8, 8),
+        (types.class_ty(0), "ptr", 8, 8),
+        (types.optional_of(TYPE_STR), "ptr", 8, 8),
+        (types.enum_ty(1), "ptr", 8, 8),
+        (types.optional_of(types.enum_ty(1)), "ptr", 8, 8),
+        (types.enum_ty(2), "i32", 4, 4),
+        (mixed, "", 24, 8),
+        (types.tuple_of([TYPE_INT, TYPE_BOOL]), "", 16, 8),
+        (types.tuple_of([TYPE_BOOL, TYPE_BOOL]), "", 2, 1),
+        (types.optional_of(TYPE_INT), "", 16, 8),
+        (types.optional_of(TYPE_BOOL), "", 2, 1),
+        (types.optional_of(types.enum_ty(2)), "", 8, 4),
+        (types.optional_of(mixed), "", 32, 8),
+        (types.result_of(TYPE_STR, TYPE_INT), "", 24, 8),
+        (types.result_of(TYPE_UNIT, TYPE_UNIT), "", 1, 1),
+        (types.enum_ty(0), "", 16, 8),
+    ];
+    let e = emitter(types);
+    for row in rows {
+        let (ty, scalar, size, align) = row;
+        let name = types.name(ty);
+        e.begin_function();
+        let _ = e.table_alloc(TYPE_INT, ty);
+        let given = f"@ty_dict_new(i64 1, i64 {size}, i64 {align}, ";
+        if given not in e.body.to_str() {
+            hir.fail(f"a table does not give {size} bytes to a `{name}`");
+        }
+        e.begin_function();
+        let _ = e.take_value_slot("%p", ty);
+        let lines = e.body.to_str().strip().split("\n");
+        let mut clears = f"  store {scalar} zeroinitializer, ptr %p, align {align}";
+        if scalar == "" {
+            clears = f"  call void @llvm.memset.p0.i64(ptr align {align} %p, i8 0, i64 {size}, i1 false)";
+        }
+        if not lines[0].startswith("%t1 = load ") {
+            hir.fail(f"a `{name}` is cleared before it is read");
+        }
+        check_text(lines[len(lines) - 1], clears, f"what clears a `{name}`");
+    }
+}
+
+# Checks what `d.pop(7)`, or `d.pop(7, v)` with a `default`, is for `d: dict<int, T>`
+# and `v: T` with `tuple<bool, str, int>` for `T`.
+fn check_taken_tuple(with_default: bool, lines: list<str>) {
+    let types = TypeArena.new();
+    let value = types.tuple_of([TYPE_BOOL, TYPE_STR, TYPE_INT]);
+    let table = types.dict_of(TYPE_INT, value);
+    let func = hir.function("take", TYPE_UNIT, [hir.param("d", table), hir.param("v", value)], []);
+    let e = emitter(types);
+    e.begin_function();
+    for item in func.locals {
+        e.slots.push(item.name, False);
+    }
+    let default: HirExpr | None = if with_default { hir.get(1, value) } else { None };
+    let pop = HirExprKind.DictPop(dict=hir.get(0, table), key=hir.int_(7), default=default);
+    let _ = e.expr(func, hir.ex(pop, value));
+    check_text(e.body.to_str(), "\n".join(lines + [""]), "a tuple taken out of a table");
+}
+
+# Without a default the key is there, or the program has ended. With one, nothing is
+# cleared if it is not there.
+fn test_taken_tuple() {
+    check_taken_tuple(False, [
+        "  %t1 = load ptr, ptr %d.addr, align 8",
+        "  %t2 = call ptr @ty_dict_pop(ptr %t1, i64 7)",
+        "  %t3 = load { i8, ptr, i64 }, ptr %t2, align 8",
+        "  call void @llvm.memset.p0.i64(ptr align 8 %t2, i8 0, i64 24, i1 false)",
+    ]);
+    check_taken_tuple(True, [
+        "  %t1 = load ptr, ptr %d.addr, align 8",
+        "  %t2 = load { i8, ptr, i64 }, ptr %v.addr, align 8",
+        "  %t3 = call ptr @ty_dict_remove(ptr %t1, i64 7)",
+        "  %t4 = icmp ne ptr %t3, null",
+        "  br i1 %t4, label %get.hit.2, label %get.miss.3",
+        "",
+        "get.hit.2:",
+        "  %t5 = load { i8, ptr, i64 }, ptr %t3, align 8",
+        "  call void @llvm.memset.p0.i64(ptr align 8 %t3, i8 0, i64 24, i1 false)",
+        "  store { i8, ptr, i64 } %t5, ptr %scratch.1, align 8",
+        "  br label %get.end.4",
+        "",
+        "get.miss.3:",
+        "  store { i8, ptr, i64 } %t2, ptr %scratch.1, align 8",
+        "  br label %get.end.4",
+        "",
+        "get.end.4:",
+        "  %t6 = load { i8, ptr, i64 }, ptr %scratch.1, align 8",
+    ]);
 }
 
 # Values without an `__eq__` are never equal. The checker refuses to compare them.
@@ -227,6 +335,8 @@ fn test_sum_stored_as_optional() {
 pub fn run_container_unit_tests() {
     test_new_tables();
     test_enum_keys();
+    test_taken_values();
+    test_taken_tuple();
     test_incomparable_values();
     test_dead_code();
     test_sum_stored_as_optional();

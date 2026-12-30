@@ -597,17 +597,84 @@ fn test_places_are_checked_once() {
     check_lines(reports(whole), [], "values in the blocks of an `if let`");
 }
 
-# What comes after the value of a `let` condition is read as if that were not there: here a tuple
-# without parentheses, which ends at the end of its line.
-fn test_after_a_let_value() {
-    let found = reports(" let t = if let 1 = a { b } else { c }, d < e,\nf > (g); ");
+# A `,` at the end of a line ends a tuple without parentheses, so type arguments do not go on after
+# it. But an `if`, a `match` or a compile-time construct is read to its end, whatever it is the value
+# of: in all of these the line break makes no difference.
+fn test_type_args_over_lines() {
+    let call = "f<int,\n str>(a)";
+    let pair = "Pair<int,\n str>";
+    let values = [
+        f"if {call} {{ b }} else {{ c }}",
+        f"if a and not {call} == 1 {{ b }} else {{ c }}",
+        f"if a {{ b }} else if {call} {{ c }} else {{ d }}",
+        f"if let 1 = {call} {{ b }} else {{ c }}",
+        f"if let 1 = a {{ b }} else if {call} {{ c }} else {{ d }}",
+        f"if a {{ if {call} {{ b }} else {{ c }} }} else {{ d }}",
+        f"if a {{ if {call} {{ b(); }} c }} else {{ d }}",
+        f"if a {{ while {call} {{ b(); }} c }} else {{ d }}",
+        f"if a {{ for i in {call} {{ b(); }} c }} else {{ d }}",
+        f"if a {{ x += {call}; c }} else {{ d }}",
+        f"if a {{ let x: {pair} = b; c }} else {{ d }}",
+        f"if a {{ let x = b, c; while {call} {{ b(); }} c }} else {{ d }}",
+        f"match {call} {{ _ => b }}",
+        f"match a {{ 1 if {call} => b, _ => {call} }}",
+        f"match a {{ _ => {{ if {call} {{ b }} else {{ c }} }} }}",
+        f"match a {{ 1 => if b {{ c }} else {{ d }}, _ => {call} }}",
+        f"match a {{ _ => {{ match {call} {{ _ => b }} }} }}",
+        f"const if {call} {{ b }} else {{ c }}",
+        f"const if a {{ b }} else const if {call} {{ c }} else {{ d }}",
+        f"const match {pair} {{ {pair} => {{ b }}\n _ => {{ c }} }}",
+        f"const match {call} as v(p) {{ b }}",
+        f"const build {pair} for v {{ a }}",
+    ];
+    for value in values {
+        for start in ["let v =", "x =", "return"] {
+            let source = f" {start} {value}; ";
+            let expected = tree_of(value, source.replace(",\n", ","), False);
+            check_lines(tree_of(value, source, False), expected, f"`{start} {value}`");
+        }
+    }
+    # A tuple without parentheses in such a block is one as anywhere else.
+    for value in [call, f"if a {{ let t = {call}; t }} else {{ b }}"] {
+        let found = messages(reports(f" let v = {value}; "));
+        if "expected `;` after a `let` declaration, found `str`" not in found {
+            fail(f"`{value}` goes on after its line: {found}");
+        }
+    }
+}
+
+# What comes after an `if` or a `match` that is a value is read as if that were not there: here a
+# tuple without parentheses, which ends at the end of its line.
+fn test_after_a_value() {
+    let rows = [
+        ("an `if`", "if let 1 = a { b } else { c }"),
+        ("an `if`", "if a { b } else { c }"),
+        ("a `match`", "match a { _ => b }"),
+        ("a `const if`", "const if a { b } else { c }"),
+        ("a `const match`", "const match T { _ => { a } }"),
+    ];
+    for row in rows {
+        let (what, value) = row;
+        check_lines(
+            messages(reports(f" let t = {value}, d < e,\nf > (g); ")),
+            [
+                "expected `;` after a `let` declaration, found `f`",
+                f"{what} expression cannot be used here",
+            ],
+            f"a tuple after `{value}`",
+        );
+    }
+    # The same after a `const for`, which is no value. The type arguments in it go on over a line,
+    # and so do those of the statement after the tuple.
+    let refused = "const for f in @fields(T) { while g<int,\n str>(a) {} }";
+    let after = "let u = if g<int,\n str>(a) { b } else { c };";
     check_lines(
-        messages(found),
+        messages(reports(f" let t = {refused}, d < e,\nf > (g); {after} ")),
         [
+            "a `const for` loop cannot be used as a value",
             "expected `;` after a `let` declaration, found `f`",
-            "an `if` expression cannot be used here",
         ],
-        "a tuple after an `if let`",
+        "a tuple after a `const for`",
     );
 }
 
@@ -713,7 +780,8 @@ pub fn run_parser_p3_self_test() {
     test_statements_are_skipped();
     test_headers();
     test_literals_in_braces();
-    test_after_a_let_value();
+    test_type_args_over_lines();
+    test_after_a_value();
     test_places_are_checked_once();
     test_nesting();
     test_deep_mistakes();

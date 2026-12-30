@@ -170,6 +170,7 @@ fn order_body3() -> list<str> {
         "",
         "get.hit.2:",
         "  %t14 = load i64, ptr %t12, align 8",
+        "  store i64 zeroinitializer, ptr %t12, align 8",
         "  store i64 %t14, ptr %scratch.1, align 8",
         "  br label %get.end.4",
         "",

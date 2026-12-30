@@ -351,18 +351,9 @@ fn parse_guard(p: Parser) -> Expr | None {
     if not p.eat(TokenKind.If) {
         return None;
     }
-    let guard = parse_arm_expr(p);
+    let guard = p.parse_expr();
     p.check_conditional_values(guard);
     return guard;
-}
-
-# An expression in the header or the place of the body of an arm. A `,` after it is that of
-# the arm, whatever the `match` stands in.
-fn parse_arm_expr(p: Parser) -> Expr {
-    let saved = p.enter_brackets();
-    let expr = p.parse_expr();
-    p.restore_bare_tuple(saved);
-    return expr;
 }
 
 # Reads an arm: the arm, when it has a pattern and a body, and whether a mistake in it took the
@@ -559,7 +550,7 @@ fn starts_at_one_of(diag: diag_types.Diagnostic, offsets: set<int>) -> bool {
 fn literal_offsets(p: Parser) -> set<int> {
     let _ = p.bump();
     let first = p.pos;
-    let _ = parse_arm_expr(p);
+    let _ = p.parse_expr();
     let none: set<int> = set();
     if p.pos == first or not at_literal_separator(p, p.tokens[first].kind) {
         return none;
@@ -642,7 +633,7 @@ fn parse_value_arm(p: Parser) -> tuple<Block | None, bool> {
         let _ = p.expected("an expression or `{` after `=>`");
         return (None, end_value_arm(p, start));
     }
-    let mut value = parse_arm_expr(p);
+    let mut value = p.parse_expr();
     if p.at(TokenKind.FatArrow) or p.at(TokenKind.If) {
         value = without_pattern(p, value, start);
     }

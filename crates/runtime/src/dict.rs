@@ -25,7 +25,10 @@
 //!   the full hash, so growing the table never re-hashes a key (re-hashing a
 //!   string key would touch its bytes, a cache miss per key).
 //! * A deleted entry gets hash 0 (a live hash is never 0) and stays in place
-//!   until the next rebuild, which compacts the array.
+//!   until the next rebuild, which compacts the array. Its key is zeroed at
+//!   once, its value by the caller of the removal, which has to read it first
+//!   (see [`ty_dict_remove`]): the collector scans the whole array, and there
+//!   may never be another rebuild.
 //! * `{ K key, V value }` is laid out exactly like `tuple<K, V>`, so `items()`
 //!   copies one block per entry, and `keys()` / `values()` one field.
 //!
@@ -583,7 +586,8 @@ impl TyDict {
     }
 
     /// Deletes `word`'s key, returning the entry it occupied. The entry's value
-    /// stays readable until the next insertion.
+    /// stays readable until the next insertion; the generated code reads and
+    /// then zeroes it.
     ///
     /// # Safety
     ///
@@ -625,8 +629,8 @@ impl TyDict {
             *self.index.add(pos) = u64::from(TOMBSTONE);
             let e = self.entry(entry);
             write_u64(e, 0);
-            // Drop the key's references early; the value is still needed by
-            // the caller of `pop`.
+            // Drop the key's references early. The value is not zeroed here:
+            // the caller of `pop` reads it only after this, and zeroes it then.
             std::ptr::write_bytes(e.add(ENTRY_HASH), 0, self.key_size as usize);
         }
         self.len -= 1;

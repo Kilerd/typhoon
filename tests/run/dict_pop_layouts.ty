@@ -1,0 +1,155 @@
+# `pop` takes a value out of the table, whatever its layout, and the entries
+# around it, those put in later and a missing key are not affected by that.
+# milestone: M4
+# expect: int 2 7 -1 {1: 1, 3: 3} {1: 1, 3: 3, 2: 9}
+# expect: float 2.5 0.0 {1: 1.5}
+# expect: bool True False {1: False, 2: True}
+# expect: str two none {1: "one", 3: "three"} {1: "one", 3: "three", 2: "new"}
+# expect: list [2, 2] [] {1: [1]} {1: [1], 2: [5]}
+# expect: struct Named(text="two", at=2) Named(text="", at=0) 1
+# expect: optional two None None {3: "three"}
+# expect: tagged 2 None None {3: 3}
+# expect: pair (False, "two", 2) (True, "", 0) {1: (True, "one", 1)}
+# expect: union Word.Text("two") Word.Nothing Word.Number(3) {1: Word.Text("one")}
+# expect: tree Tree.Node(left=Tree.Leaf, text="two", right=Tree.Leaf) Tree.Leaf {1: Tree.Leaf}
+# expect: enum Color.Blue Color.Red {1: Color.Green}
+# expect: result Ok("two") Err(0) 1
+# expect: nested {2: "two"} {} {1: {1: "one"}}
+# expect: slices 2 -1 {"aa": 1, "cc": 3} {"aa": 1, "cc": 3, "bb": 5}
+# expect: wide 2 -1 {"éa": 1}
+# expect: keys two none ["one"]
+# expect: many 5000 12502500 0 100
+
+@derive(Repr)
+struct Named {
+    text: str
+    at: int
+}
+
+@derive(Repr)
+union Word {
+    Nothing
+    Text(str)
+    Number(int)
+}
+
+@derive(Repr)
+union Tree {
+    Leaf
+    Node(left: Tree, text: str, right: Tree)
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+@derive(Eq, Hash)
+struct Place {
+    x: int
+    y: int
+}
+
+fn scalars() {
+    let ints = {1: 1, 2: 2, 3: 3, 4: 7};
+    let two = ints.pop(2);
+    let seven = ints.pop(4, 0);
+    let missing = ints.pop(4, -1);
+    let before = f"{ints}";
+    ints[2] = 9;
+    print("int", two, seven, missing, before, ints);
+    let floats = {1: 1.5, 2: 2.5};
+    print("float", floats.pop(2), floats.pop(2, 0.0), floats);
+    let bools = {1: False, 2: True, 3: True};
+    let last = bools.pop(3);
+    print("bool", last, bools.pop(3, False), bools);
+}
+
+fn references() {
+    let words = {1: "one", 2: "two", 3: "three"};
+    let two = words.pop(2);
+    let missing = words.pop(2, "none");
+    let before = f"{words}";
+    words[2] = "new";
+    print("str", two, missing, before, words);
+    let lists = {1: [1], 2: [2, 2]};
+    let taken = lists.pop(2);
+    let nothing: list<int> = lists.pop(2, []);
+    let left = f"{lists}";
+    lists[2] = nothing;
+    nothing.append(5);
+    print("list", taken, "[]", left, lists);
+    let structs = {1: Named(text="one", at=1), 2: Named(text="two", at=2)};
+    print("struct", structs.pop(2), structs.pop(2, Named(text="", at=0)), len(structs));
+}
+
+fn optionals() {
+    let words: dict<int, str | None> = {1: None, 2: "two", 3: "three"};
+    let two = words.pop(2);
+    let one = words.pop(1);
+    print("optional", two, one, words.pop(1, None), words);
+    let ints: dict<int, int | None> = {1: None, 2: 2, 3: 3};
+    let second = ints.pop(2);
+    let first = ints.pop(1);
+    print("tagged", second, first, ints.pop(1, None), ints);
+}
+
+fn aggregates() {
+    let tuples = {1: (True, "one", 1), 2: (False, "two", 2)};
+    print("pair", tuples.pop(2), tuples.pop(2, (True, "", 0)), tuples);
+    let unions = {1: Word.Text("one"), 2: Word.Text("two"), 3: Word.Nothing};
+    let two = unions.pop(2);
+    let three = unions.pop(3, Word.Number(1));
+    print("union", two, three, unions.pop(2, Word.Number(3)), unions);
+    let trees = {1: Tree.Leaf, 2: Tree.Node(left=Tree.Leaf, text="two", right=Tree.Leaf)};
+    print("tree", trees.pop(2), trees.pop(2, Tree.Leaf), trees);
+    let colors = {1: Color.Green, 2: Color.Blue};
+    print("enum", colors.pop(2), colors.pop(2, Color.Red), colors);
+    let results: dict<int, Result<str, int>> = {1: Err(1), 2: Ok("two")};
+    let good = results.pop(2);
+    let bad = results.pop(2, Err(0));
+    print("result", good, bad, len(results));
+    let dicts = {1: {1: "one"}, 2: {2: "two"}};
+    print("nested", dicts.pop(2), dicts.pop(2, {}), dicts);
+}
+
+fn keys() {
+    let text = "aabbcc";
+    let counts = {"aa": 1, "bb": 2, "cc": 3};
+    let two = counts.pop(text[2:4]);
+    let missing = counts.pop(text[2:4], -1);
+    let before = f"{counts}";
+    counts[text[2:4]] = 5;
+    print("slices", two, missing, before, counts);
+    let wide = "éaéb";
+    let others = {"éa": 1, "éb": 2};
+    print("wide", others.pop(wide[2:4]), others.pop(wide[2:4], -1), others);
+    let places = {Place(x=1, y=1): "one", Place(x=2, y=2): "two"};
+    print("keys", places.pop(Place(x=2, y=2)), places.pop(Place(x=2, y=2), "none"), places.values());
+}
+
+# Entries go while others come, so the table is built anew in between.
+fn many() {
+    let table: dict<int, list<int>> = {};
+    let mut taken = 0;
+    let mut sum = 0;
+    for i in range(5100) {
+        table[i] = [i];
+        if i >= 100 {
+            let old = if i % 2 == 0 { table.pop(i - 100) } else { table.pop(i - 100, []) };
+            taken += len(old);
+            sum += old[0] + 1;
+        }
+    }
+    print("many", taken, sum, len(table.pop(0, [])), len(table));
+}
+
+fn main() {
+    scalars();
+    references();
+    optionals();
+    aggregates();
+    keys();
+    many();
+}

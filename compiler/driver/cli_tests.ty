@@ -239,8 +239,8 @@ fn test_help_lines() {
     for line in ["-h", "--help", "help", "help help", "-hV"] {
         check_line(line, f"show {title}");
     }
-    check_line("--version", "show typhoon 0.2.1");
-    check_line("-V", "show typhoon 0.2.1");
+    check_line("--version", "show typhoon 0.2.2");
+    check_line("-V", "show typhoon 0.2.2");
     for line in ["build -h", "build --help", "help build", "build a.ty --help --nope"] {
         check_line(line, "show Compile a program to a native executable");
     }
@@ -263,8 +263,8 @@ fn test_help_lines() {
 fn test_server_lines() {
     check_line("lsp", "lsp");
     check_line("lsp --stdio", "lsp");
-    check_line("lsp --version", "show typhoon 0.2.1");
-    check_line("lsp --stdio --version", "show typhoon 0.2.1");
+    check_line("lsp --version", "show typhoon 0.2.2");
+    check_line("lsp --stdio --version", "show typhoon 0.2.2");
     let about = "Serve an editor with the language server protocol, on stdin and stdout";
     for line in ["lsp --help", "lsp -h", "help lsp", "lsp --version --help"] {
         check_line(line, f"show {about}");
@@ -405,7 +405,7 @@ fn test_color_option() {
     let title = "The Typhoon compiler: Python-flavoured syntax, static types, native binaries";
     check_line("--color=always", f"2 {title}");
     check_line("--color=always --help", f"show {title} +color");
-    check_line("--color never --version", "show typhoon 0.2.1 -color");
+    check_line("--color never --version", "show typhoon 0.2.2 -color");
     check_line("--color=never help check", "show Type-check a program without producing a binary -color");
     check_line("--color=never nope", "2 error: unrecognized subcommand 'nope'");
 }

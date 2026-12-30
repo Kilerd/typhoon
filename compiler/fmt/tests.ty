@@ -377,6 +377,16 @@ fn t_pattern_layout() {
     check("the same with CRLF", "\r\n".join(flat), "\n".join(want));
 }
 
+# Type arguments over two lines in the condition of an `if` that is a value. A line that
+# goes on with an expression is not indented further than its brackets, and `<` is none.
+fn t_type_args_over_lines() {
+    check(
+        "type arguments over two lines in a condition",
+        "fn f() {\nlet z=match 0 {\n_=>{ if first<int,\nstr>(1,\"s\")==1 { 7 } else { 0 } }\n};\nlet y=if g<int,\nstr>(1) { 1 } else { 2 };\n}\n",
+        "fn f() {\n    let z = match 0 {\n        _ => { if first<int,\n            str>(1, \"s\") == 1 { 7 } else { 0 } }\n    };\n    let y = if g<int,\n    str>(1) { 1 } else { 2 };\n}\n",
+    );
+}
+
 fn t_struct_literal_multiline() {
     check(
         "multi-line struct keeps its layout",
@@ -623,6 +633,7 @@ pub fn run_fmt_self_test() {
     t_pattern_arms();
     t_let_conditions();
     t_pattern_layout();
+    t_type_args_over_lines();
     t_struct_literal_multiline();
     t_imports();
     t_int_dot();

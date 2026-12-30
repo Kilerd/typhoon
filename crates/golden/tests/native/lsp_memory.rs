@@ -5,15 +5,10 @@
 //! the module of the server and a few lines of C.
 
 use std::fs;
-use std::os::unix::fs::symlink;
-use std::process::Command;
 
-use crate::build::{clang, output};
-use crate::compiler::{Compiler, GC_STRESS, repo_root};
-use crate::lsp_client::LIMIT;
-use crate::proc::run_text;
+use crate::compiler::{Compiler, repo_root};
+use crate::heap::numbers_of;
 use crate::run::{Test, tests};
-use crate::scratch::Scratch;
 
 pub(super) fn tests() -> Vec<Test> {
     tests![
@@ -21,23 +16,9 @@ pub(super) fn tests() -> Vec<Test> {
         names_that_nobody_can_ask_about_are_freed,
         names_that_another_program_has_are_freed,
         ids_of_roots_that_are_gone_are_freed,
+        texts_of_files_that_are_gone_are_freed,
     ]
 }
-
-/// Declared by hand, as in `alloc_elision.rs`: the header is not always there.
-const PROBE_C: &str = r#"
-#include <stddef.h>
-#include <stdint.h>
-
-extern void GC_gcollect(void);
-extern size_t GC_get_heap_size(void);
-extern size_t GC_get_free_bytes(void);
-
-int64_t probe_live_bytes(void) {
-    GC_gcollect();
-    return (int64_t)(GC_get_heap_size() - GC_get_free_bytes());
-}
-"#;
 
 /// Of a thousand programs some import a module with a thousand others below it,
 /// which are called something else each time. The tables have so many entries
@@ -312,32 +293,96 @@ fn main() {
 }
 "#;
 
-/// Builds `program`, which can use the modules `parts` of the compiler, runs it,
-/// and returns the numbers that it prints.
-fn numbers_of(compiler: &Compiler, program: &str, parts: &[&str]) -> Vec<i64> {
-    let scratch = Scratch::new("lsp-memory");
-    let path = |name: &str| scratch.join(name);
-    for part in parts {
-        symlink(repo_root().join("compiler").join(part), path(part)).expect("a link");
-    }
-    fs::write(path("probe.c"), PROBE_C).expect("write the C part");
-    fs::write(path("main.ty"), program).expect("write the program");
-    let mut compile = clang();
-    compile.args(["-O2", "-c"]).arg(path("probe.c"));
-    let out = output(compile.arg("-o").arg(path("probe.o")));
-    assert!(out.status.success(), "{out:?}");
-    compiler
-        .build(&path("main.ty"), &path("main"), &[])
-        .unwrap_or_else(|err| panic!("the program did not compile:\n{err}"));
+/// Files of which almost everything is a comment, which nothing but their text has in it.
+/// First forty documents are opened and closed. Then a program that is open imports forty
+/// files that are not, and stops doing so. Then a second one does, and is closed. All of
+/// that a few times.
+const TEXTS: &str = r##"
+import lsp.tests_play;
+import lsp.tests_play.Play;
+import lsp.tests_support;
 
-    let mut program = Command::new(path("main"));
-    let (code, stdout, stderr) = run_text(program.env_remove(GC_STRESS), LIMIT);
-    assert_eq!((code, stderr.as_str()), (0, ""));
-    stdout
-        .split_whitespace()
-        .map(|word| word.parse().expect("a number"))
-        .collect()
+@link("probe.o")
+extern gc { fn probe_live_bytes() -> int; }
+
+const COUNT: int = 40;
+const ROUNDS: int = 5;
+const STEPS: int = 6;
+
+# A module of a bit more than 100,000 bytes.
+fn module(number: int) -> str {
+    let line = "# " + "".join(["0123456789" for _ in range(10)]);
+    let lines = [f"{line} {number}" for _ in range(1000)];
+    return "\n".join(lines) + "\npub fn f() {}\n";
 }
+
+fn importing_all() -> str {
+    let imports = "".join([f"import m{i};\n" for i in range(COUNT)]);
+    let calls = "".join([f"    m{i}.f();\n" for i in range(COUNT)]);
+    return f"{imports}fn main() {{\n{calls}}}\n";
+}
+
+fn open_all(play: Play) {
+    for i in range(COUNT) { play.session.open(f"untitled:{i}", 1, module(i), False, 0); }
+    let _ = play.told();
+}
+
+fn close_all(play: Play) {
+    for i in range(COUNT) { play.session.close(f"untitled:{i}", 0); }
+    let _ = play.told();
+}
+
+fn put(play: Play, name: str, version: int, text: str) {
+    play.put(name, version, text);
+    let _ = play.told();
+}
+
+fn close(play: Play, name: str) {
+    play.session.close(play.uri(name), 0);
+    let _ = play.told();
+}
+
+# How many texts of files that are not open are known, documents are open, and roots have
+# found something.
+fn counts(play: Play) -> str {
+    let session = play.session;
+    return f"{len(session.ledger.disk)} {len(session.docs.by_uri)} {len(session.ledger.by_root)}";
+}
+
+fn step(play: Play, what: int, version: int) {
+    match what {
+        0 => { open_all(play); }
+        1 => { close_all(play); }
+        2 => { put(play, "a.ty", version, importing_all()); }
+        3 => { put(play, "a.ty", version, "fn main() {}\n"); }
+        4 => { put(play, "b.ty", version, importing_all()); }
+        _ => { close(play, "b.ty"); }
+    }
+}
+
+fn main() {
+    let files = tests_support.new_files("lsp-memory");
+    for i in range(COUNT) { files.write(f"m{i}.ty", module(i)).expect("a module"); }
+    let play = tests_play.start(files, []);
+    put(play, "a.ty", 1, "fn main() {}\n");
+    let empty = gc.probe_live_bytes();
+    # A place on the stack that nobody uses any more may still have an address in it, and
+    # that of a table with many texts is enough. So what counts is the least of a few times.
+    let least = [1 << 60 for _ in range(STEPS)];
+    let known: list<str> = [];
+    for round in range(ROUNDS) {
+        for what in range(STEPS) {
+            step(play, what, 2 + round * STEPS + what);
+            least[what] = min(least[what], gc.probe_live_bytes() - empty);
+            # This needs `play`, so its tables were still there just now.
+            known.append(counts(play));
+        }
+    }
+    for what in range(STEPS) { print(least[what]); }
+    for found in known { print(found); }
+    tests_support.finish(files, Ok(None), "lsp-memory");
+}
+"##;
 
 fn answers_that_nobody_has_are_freed(compiler: &Compiler) {
     let numbers = numbers_of(compiler, PROGRAM, &["lsp"]);
@@ -407,4 +452,33 @@ fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {
     assert!(more < 4 * one, "{more} bytes of texts before the last one");
     // The texts themselves are small, but there are other tables as well.
     assert!(left < all / 4, "{left} bytes of {all} after all are closed");
+}
+
+fn texts_of_files_that_are_gone_are_freed(compiler: &Compiler) {
+    let numbers = numbers_with_all(compiler, TEXTS);
+    // After each step how many files that are not open are known, how many documents are open,
+    // and how many roots have found something. In every round, since the bytes below may be
+    // those of any of them.
+    const COUNTS: [[i64; 3]; 6] = [
+        [0, 41, 41],
+        [0, 1, 1],
+        [40, 1, 1],
+        [0, 1, 1],
+        [40, 2, 2],
+        [0, 1, 1],
+    ];
+    let (least, found) = numbers.split_at(COUNTS.len());
+    let rounds: Vec<&[i64]> = found.chunks(COUNTS.as_flattened().len()).collect();
+    assert_eq!(rounds, [COUNTS.as_flattened(); 5]);
+    // Forty texts of a hundred thousand bytes. What stays is less than a quarter of them.
+    const ALL: i64 = 40 * 100_000;
+    for (with, without, what) in [
+        (0, 1, "documents that were closed"),
+        (2, 3, "files that a program does not import any more"),
+        (4, 5, "files of a program that was closed"),
+    ] {
+        let (full, left) = (least[with], least[without]);
+        assert!(full > ALL, "{what}: only {full} bytes before");
+        assert!(left < ALL / 4, "{what}: {left} bytes of {full} are left");
+    }
 }

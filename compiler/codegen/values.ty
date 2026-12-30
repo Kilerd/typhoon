@@ -7,11 +7,14 @@
 #   T | None  the pointer of `T`, null for `None`, when `T` is a reference;
 #             otherwise `{ i8 tag, T }` by value, the tag 1 when present
 
+import codegen.runtime;
 import codegen.state.Emitter;
 import codegen.state.Tbaa;
 import codegen.types;
 import sema.types_defs;
 import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_enums.EnumLayout;
 
 pub trait EmitValues {
     fn str_byte_len(self, value: str) -> str;
@@ -25,6 +28,7 @@ pub trait EmitValues {
     fn load_slot(self, slot: str, ty: int, tag: Tbaa) -> str;
     fn store_slot(self, slot: str, ty: int, value: str, tag: Tbaa);
     fn load_value_slot(self, slot: str, ty: int) -> str;
+    fn take_value_slot(self, slot: str, ty: int) -> str;
     fn store_value_slot(self, slot: str, ty: int, value: str);
     fn widen(self, ty: int, value: str) -> str;
     fn narrow(self, ty: int, stored: str) -> str;
@@ -119,6 +123,23 @@ impl EmitValues for Emitter {
     # none describes the entries, which belong to the runtime.
     fn load_value_slot(self, slot: str, ty: int) -> str {
         return load(self, slot, ty, "");
+    }
+
+    # Loads a `ty` out of the entry that was just removed from a table, and clears
+    # its place. The entry stays where it is until the table is built anew, which
+    # may be never, and the collector would keep alive what the value refers to.
+    # The runtime leaves this to the caller, who needs the value first.
+    fn take_value_slot(self, slot: str, ty: int) -> str {
+        let value = load(self, slot, ty, "");
+        let align = self.align_of(ty);
+        if is_aggregate(self, ty) {
+            # A store of the type may leave the bytes between its members as they are.
+            let place = f"ptr align {align} {slot}, i8 0, i64 {self.size_of(ty)}";
+            self.call_void(runtime.CLEAR_BYTES, f"@llvm.memset.p0.i64({place}, i1 false)");
+        } else {
+            self.emit(f"store {self.store_ty(ty)} zeroinitializer, ptr {slot}, align {align}");
+        }
+        return value;
     }
 
     fn store_value_slot(self, slot: str, ty: int, value: str) {
@@ -219,6 +240,22 @@ impl EmitValues for Emitter {
             return self.string_literal("");
         }
         return self.call_protocol(func, [(ty, value)]);
+    }
+}
+
+# Whether a `ty` is stored as an LLVM struct, which may have unused bytes between
+# its members and after the last one.
+fn is_aggregate(e: Emitter, ty: int) -> bool {
+    match e.types.get(ty) {
+        TypeKind.Tuple(_) | TypeKind.Result(_, _) => { return True; }
+        TypeKind.Optional(_) => { return e.types.is_tagged_optional(ty); }
+        TypeKind.Enum(id) => {
+            match e.types.enum_info(id).layout {
+                EnumLayout.Inline(_) => { return True; }
+                EnumLayout.Unit | EnumLayout.Heap => { return False; }
+            }
+        }
+        _ => { return False; }
     }
 }
 

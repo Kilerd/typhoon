@@ -149,6 +149,11 @@ pub unsafe extern "C" fn ty_dict_insert(d: *mut TyDict, key: i64) -> *mut u8 {
 /// insertion — or null when the key was absent: `s.discard(x)` and
 /// `d.pop(k, default)`.
 ///
+/// The entry stays in the scanned array until the next rebuild, so the
+/// generated code zeroes the slot of a `dict` once it has read the value: what
+/// the value points at would stay alive otherwise. This function cannot do it,
+/// since the slot is read after it returns.
+///
 /// # Safety
 ///
 /// As for [`ty_dict_find`].
@@ -165,9 +170,9 @@ pub unsafe extern "C" fn ty_dict_remove(d: *mut TyDict, key: i64) -> *mut u8 {
     }
 }
 
-/// Deletes `key` and returns its value slot like [`ty_dict_remove`], but
-/// panics with `key not found: <key>` when it is absent: `d.pop(k)` and
-/// `s.remove(x)`.
+/// Deletes `key` and returns its value slot like [`ty_dict_remove`], to be
+/// read and zeroed by the caller, but panics with `key not found: <key>` when
+/// it is absent: `d.pop(k)` and `s.remove(x)`.
 ///
 /// # Safety
 ///
@@ -412,9 +417,9 @@ pub unsafe extern "C" fn ty_dict_probe_insert(
     }
 }
 
-/// Deletes the entry at `pos` and returns its value slot — readable until the
-/// next insertion — or null on a miss: `d.pop(k)`, `s.remove(x)` and
-/// `s.discard(x)` on a class key.
+/// Deletes the entry at `pos` and returns its value slot, to be read and zeroed
+/// by the caller as for [`ty_dict_remove`], or null on a miss: `d.pop(k)`,
+/// `s.remove(x)` and `s.discard(x)` on a class key.
 ///
 /// # Safety
 ///

@@ -42,7 +42,7 @@ impl EmitTables for Emitter {
                 if default is not None {
                     return lookup_or(self, func, TableOp.Remove, [table, key, default], expr.ty);
                 }
-                return self.load_value_slot(lookup(self, func, TableOp.Pop, table, key), expr.ty);
+                return self.take_value_slot(lookup(self, func, TableOp.Pop, table, key), expr.ty);
             }
             HirExprKind.HashContains(table=table, key=key, negated=negated) => {
                 return hash_contains(self, func, table, key, negated);
@@ -122,8 +122,7 @@ fn lookup(e: Emitter, func: HirFunction, op: TableOp, table: HirExpr, key: HirEx
 }
 
 # `d.get(k, default)` and `d.pop(k, default)`: `operands` are the table, the key
-# and the default, which is evaluated whether or not it is needed. The value of a
-# removed entry can be read until the next insertion.
+# and the default, which is evaluated whether or not it is needed.
 fn lookup_or(e: Emitter, func: HirFunction, op: TableOp, operands: list<HirExpr>, ty: int) -> str {
     let table = e.expr(func, operands[0]);
     let key = e.eval_key(func, operands[1]);
@@ -140,7 +139,8 @@ fn lookup_or(e: Emitter, func: HirFunction, op: TableOp, operands: list<HirExpr>
     e.cond_br(found, hit, miss);
 
     e.start_block(hit);
-    e.emit(f"store {llvm} {e.load_value_slot(slot, ty)}, ptr {result}, align {align}");
+    let value = if op == TableOp.Remove { e.take_value_slot(slot, ty) } else { e.load_value_slot(slot, ty) };
+    e.emit(f"store {llvm} {value}, ptr {result}, align {align}");
     e.br(end);
     e.start_block(miss);
     e.emit(f"store {llvm} {default}, ptr {result}, align {align}");
