@@ -702,7 +702,7 @@ first release, `v0.1.0`. From then on it is built with the compiler of an
 earlier release, the seed: the seed (stage0) builds the sources into stage1,
 stage1 builds the same sources into stage2, and stage2 builds stage3. `v0.2.0`
 is the first release built end-to-end by the self-hosted compiler — on Linux
-x86-64 and arm64 and macOS arm64 — and `v0.2.1` is the current seed. To reproduce the
+x86-64 and arm64 and macOS arm64 — and `v0.2.2` is the current seed. To reproduce the
 whole chain, with Python 3.9 or later besides what [Building](#building) asks
 for:
 
