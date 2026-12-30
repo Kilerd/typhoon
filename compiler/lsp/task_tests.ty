@@ -5,6 +5,7 @@ import lsp.json;
 import lsp.positions.Position;
 import lsp.protocol;
 import lsp.protocol.RequestId;
+import lsp.references.References;
 import lsp.tasks;
 import lsp.tasks.Task;
 import lsp.tasks.TaskQueue;
@@ -84,7 +85,11 @@ fn number(id: int) -> RequestId {
 }
 
 fn waiting(id: RequestId) -> Task {
-    return Task.new(id, "file:///a.ty", Position(line=0, character=0), TaskWork.Settle);
+    return Task.new(id, "file:///a.ty", Position(line=0, character=0), work());
+}
+
+fn work() -> TaskWork {
+    return TaskWork.References(References.new(True, False));
 }
 
 fn show_id(id: RequestId | None) -> str {
@@ -169,9 +174,9 @@ fn test_queue() {
 
 # ---- Steps ----
 
-# A client asks about `a.ty`.
+# A client asks about a keyword in `a.ty`, which takes one step more than any answer does.
 fn ask(play: Play, id: int) {
-    let task = Task.new(number(id), play.uri("a.ty"), Position(line=0, character=0), TaskWork.Settle);
+    let task = Task.new(number(id), play.uri("a.ty"), Position(line=0, character=0), work());
     play.session.tasks.add(task, None, play.session.outbox);
 }
 
@@ -202,17 +207,17 @@ fn programs(files: Files, count: int) -> Result<Play, str> {
 }
 
 # One step looks for the entries, one each checks a program, one finds nothing left to do, and
-# one answers. What was found is told on the way.
+# one asks a program about the name, and one answers. What was found is told on the way.
 fn all_dirty(files: Files) -> Result<None, str> {
     let play = programs(files, 10)?;
     ask(play, 1);
     let _ = play.session.step_task(0);
     want(play.session.jobs.roots.values()[0].dirty, "nothing is checked by the first step")?;
-    want_text(finished(play), "1:ok after 12", "all ten are to be checked")?;
+    want_text(finished(play), "1:ok after 13", "all ten are to be checked")?;
     want(play.session.jobs.is_idle(), "nothing is left to check")?;
     ask(play, 2);
     ask(play, 3);
-    want_text(finished(play), "2:ok 3:ok after 6", "nothing is to be checked")?;
+    want_text(finished(play), "2:ok 3:ok after 8", "nothing is to be checked")?;
     return Ok(None);
 }
 
@@ -249,11 +254,12 @@ fn overtaken(files: Files) -> Result<None, str> {
 fn new_entry(files: Files) -> Result<None, str> {
     files.make(["one/", "two/", "two/both.ty = fn main() { old; }"])?;
     let play = start_in(files, ["one", "two"], ["both.ty", "late.ty"], True);
+    play.put("a.ty", 1, EMPTY);
     let _ = play.told();
     files.write("one/both.ty", "fn main() { new; }")?;
     files.write("two/late.ty", "fn main() { late; }")?;
     ask(play, 1);
-    want_text(finished(play), "1:ok after 5", "two programs that are new")?;
+    want_text(finished(play), "1:ok after 7", "two programs that are new")?;
     let session = play.session;
     want(session.jobs.is_idle(), "both of them are checked")?;
     let told: list<str> = [];
@@ -279,7 +285,7 @@ fn checked_meanwhile(files: Files) -> Result<None, str> {
             let _ = session.check(session.jobs.all()[0], 0);
             let _ = session.step_task(0);
         }
-        let shown = if times == 3 { "3:-32803 after 0" } else { f"{times}:ok after 3" };
+        let shown = if times == 3 { "3:-32803 after 0" } else { f"{times}:ok after 4" };
         want_text(finished(play), shown, f"it starts again, {times}")?;
     }
     return Ok(None);
@@ -291,6 +297,7 @@ fn changed_meanwhile(files: Files) -> Result<None, str> {
     files.write("a.ty", importing("u"))?;
     files.write("b.ty", importing("v"))?;
     let play = start(files, ["a.ty", "b.ty"]);
+    play.put("a.ty", 1, importing("u"));
     let session = play.session;
     let _ = play.told();
     ask(play, 1);
@@ -300,7 +307,7 @@ fn changed_meanwhile(files: Files) -> Result<None, str> {
     let _ = session.check(session.jobs.all()[0], 0);
     let shown = finished(play);
     want("has no item `f`" in session.ledger.sent.get(play.uri("b.ty"), ""), "what the other one finds now")?;
-    return want_text(shown, "1:ok after 5", "one more is to be checked");
+    return want_text(shown, "1:ok after 6", "one more is to be checked");
 }
 
 # Two programs find another text of the same module each time, so each makes the other one

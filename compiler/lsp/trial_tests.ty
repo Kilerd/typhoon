@@ -1,0 +1,315 @@
+# Self-tests of the language server: programs that are checked once more for a request, while
+# the files on disk do what they like. Such a check changes nothing, and an answer is about one
+# moment.
+
+import lsp.tasks.TaskWork;
+import lsp.tests_play.Play;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.tests_tasks.answer_of;
+import lsp.tests_tasks.ask_uses;
+import lsp.tests_tasks.show_uses;
+import lsp.tests_tasks.uses;
+import lsp.trial.Names;
+import lsp.trial.Trial;
+import lsp.trial.Wanted;
+
+const GEO: str = "pub fn far() {}\npub fn near() { far(); }\n";
+const MAIN: str = "import geo;\nfn main() { geo.far(); }\n";
+
+# Everything that a session knows, as one text.
+fn all_of(play: Play) -> str {
+    let session = play.session;
+    let out = [f"{session.jobs.revision} {session.docs.revision} {session.answers.numbers} {session.ledger.numbers}"];
+    for id in session.docs.texts {
+        out.append(f"{id}: {session.docs.texts[id]}");
+    }
+    for uri in session.docs.by_uri {
+        let document = session.docs.by_uri[uri];
+        out.append(f"{uri} {document.revision} {document.version}: {document.text}");
+    }
+    for root in session.jobs.all() {
+        out.append(f"{root.id} {root.dirty} {root.import_dir} {root.is_in_doubt} {root.snapshot is None}");
+        out.append(" ".join(sorted([id for id in root.loaded]) + [f"{path}={root.paths[path]}" for path in root.paths]));
+        out.append(" ".join([module for module in session.answers.of(root.id)]));
+    }
+    for id in session.ledger.disk {
+        out.append(f"{id}: {session.ledger.disk[id].text}");
+    }
+    for uri in session.ledger.sent {
+        out.append(session.ledger.sent[uri]);
+    }
+    return "\n".join(out + session.outbox + [f"{session.suspect_since is None}"]);
+}
+
+fn stage_of(play: Play) -> str {
+    match play.session.tasks.items[0].work {
+        TaskWork.References(asked) => { return asked.stage.name; }
+        TaskWork.Done => { return ""; }
+    }
+}
+
+# Does steps until the first request is at `stage`, and has not begun with that.
+fn step_until(play: Play, stage: str) {
+    for _ in range(100) {
+        if play.session.tasks.items[0].attempt.revision is not None and stage_of(play) == stage {
+            return;
+        }
+        let _ = play.session.step_task(0);
+    }
+}
+
+# The files are only asked for before and after, so they may be gone in between, and nothing that
+# the session knows is another one afterwards.
+fn left_alone(files: Files) -> Result<None, str> {
+    files.make(["pkg/deep/", "geo.ty = pub fn far() {}\\npub fn near() { far(); }"])?;
+    files.write("main.ty", MAIN)?;
+    files.write("second.ty", MAIN)?;
+    let play = start(files, ["main.ty", "second.ty"]);
+    play.put("main.ty", 1, MAIN);
+    # A file that finds its imports above its own directory.
+    let own = "import geo.far;\nimport pkg.deep.other;\npub fn f() { far(); other.g(); }\n";
+    files.write("pkg/deep/other.ty", "pub fn g() {}\n")?;
+    play.put("pkg/deep/own.ty", 1, own);
+    let all = "geo.ty 1:8 far\ngeo.ty 2:17 far\nmain.ty 2:17 far\npkg/deep/own.ty 1:12 far\npkg/deep/own.ty 3:14 far\nsecond.ty 2:17 far";
+    want_text(uses(play, "main.ty", "|far"), all, "in three programs")?;
+    want_text(uses(play, "pkg/deep/own.ty", "|other;"), "pkg/deep/own.ty 2:17 other\npkg/deep/own.ty 3:21 other", "a module")?;
+    want_text(uses(play, "pkg/deep/own.ty", "|g()"), "pkg/deep/other.ty 1:8 g\npkg/deep/own.ty 3:27 g", "in one of them")?;
+    ask_uses(play, "main.ty", "|far", True, True);
+    step_until(play, "Locate");
+    let before = all_of(play);
+    for name in ["geo.ty", "main.ty", "second.ty", "pkg/deep/other.ty"] {
+        files.remove(name)?;
+    }
+    files.remove_dir("pkg")?;
+    step_until(play, "Answer");
+    want_text(all_of(play), before, "nothing has changed")?;
+    files.make(["pkg/deep/", "geo.ty = pub fn far() {}\\npub fn near() { far(); }"])?;
+    files.write("main.ty", MAIN)?;
+    files.write("second.ty", MAIN)?;
+    files.write("pkg/deep/other.ty", "pub fn g() {}\n")?;
+    want_text(show_uses(play, answer_of(play)), all, "the files were not missed")?;
+    # When they are gone at the end, that is what counts.
+    ask_uses(play, "main.ty", "|far", True, True);
+    step_until(play, "Answer");
+    files.remove("second.ty")?;
+    let less = all.replace("\nsecond.ty 2:17 far", "");
+    return want_text(show_uses(play, answer_of(play)), less, "without the program that is gone");
+}
+
+# A check of texts that nobody else has. Whatever it reads was read before.
+fn other_texts(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    files.write("main.ty", MAIN)?;
+    files.make(["geo/deep.ty = pub fn f() {}"])?;
+    let play = start(files, ["main.ty"]);
+    let _ = play.told();
+    let session = play.session;
+    let before = all_of(play);
+    let geo = files.path("geo.ty");
+    let main = files.path("main.ty");
+    let wanted = Wanted.Names(Names(texts=["far"], targets=[(geo, 7)], is_exact=True, file=None));
+    for sample in [
+        (MAIN, "Whole 3"),
+        ("import geo.far;\nfn main() { far(); }\n", "Whole 5"),
+        ("import geo.far;\nfn main() { far(1); }\n", "Whole 5"),
+        ("import geo.deep;\nfn main() { deep.f(); }\n", "Broken 0"),
+        ("import geo.other;\nfn main() {}\n", "Whole 2"),
+        ("import other;\nfn main() {}\n", "Broken 0"),
+        ("import geo.far;\nfn main() { far(", "Broken 0"),
+    ] {
+        let trial = Trial.new(session.world(), session.jobs.all()[0]);
+        trial.texts[main] = sample[0];
+        let found = trial.run(wanted, session.std_sources);
+        want_text(f"{found.state.name} {len(found.hunt.hits)}", sample[1], sample[0])?;
+    }
+    # A generic function that needs a new instance of itself every time.
+    let trial = Trial.new(session.world(), session.jobs.all()[0]);
+    trial.texts[main] = "import geo.far;\nfn f<T>(x: T) { f([x]); }\nfn main() { far(); f(1); }\n";
+    want_text(trial.run(wanted, session.std_sources).state.name, "Cut", "a limit of the checker")?;
+    return want_text(all_of(play), before, "nothing has changed");
+}
+
+# A file that is checked for itself stays where its imports were found, whatever it imports in
+# the texts of a trial.
+fn own_place(files: Files) -> Result<None, str> {
+    files.make(["pkg/deep/", "geo.ty = pub fn far() {}"])?;
+    let play = start(files, []);
+    play.put("pkg/deep/own.ty", 1, "import geo;\nfn f() { geo.far(); }\n");
+    let _ = play.told();
+    let session = play.session;
+    let root = session.jobs.all()[0];
+    want_text(f"{root.import_dir}", files.root, "far above the file")?;
+    for text in ["import deep;\nfn f() {}\n", "fn f() {}\n", "fn f("] {
+        let trial = Trial.new(session.world(), root);
+        trial.texts[files.path("pkg/deep/own.ty")] = text;
+        let _ = trial.run(names(["f"], []), session.std_sources);
+        want_text(f"{root.import_dir} {root.names}", f"{files.root} {{'geo'}}".replace("'", "\""), "it stays")?;
+    }
+    return Ok(None);
+}
+
+fn names(texts: list<str>, targets: list<tuple<str, int>>) -> Wanted {
+    return Wanted.Names(Names(texts=texts, targets=targets, is_exact=False, file=None));
+}
+
+# What is looked for after the name itself, and in which files.
+fn chosen(play: Play, name: str, mark: str) -> str {
+    ask_uses(play, name, mark, True, True);
+    step_until(play, "Collect");
+    let session = play.session;
+    let mut out = "?";
+    match session.tasks.items[0].work {
+        TaskWork.References(asked) => {
+            let wanted = asked.names;
+            if wanted is not None {
+                let roots = asked.held.roots;
+                let found = Trial.new(session.world(), roots[0]).run(Wanted.Names(wanted), session.std_sources);
+                let files = [found.name_of(file).replace(play.files.path(""), "") for file in found.index.recorded()];
+                let all = " ".join(sorted([text for text in wanted.texts]));
+                out = f"{all}, exact {wanted.is_exact}, {len(roots)} programs, in {' '.join(sorted(files))}";
+            }
+        }
+        TaskWork.Done => {}
+    }
+    let _ = answer_of(play);
+    return out;
+}
+
+fn choices(files: Files) -> Result<None, str> {
+    let geo = "pub struct Point { wide: int }\nimpl Point { pub fn go(self, yards: int) -> Self { return self; } }\n";
+    files.write("geo.ty", geo)?;
+    files.write("own.ty", "pub fn f() { let p = 1; let x = p; }\nimpl K { }\nstruct K {}\nimpl K { fn k(self) -> Self { return self; } }\n")?;
+    let main = "import geo;\nimport own;\nimport std.json.quote;\nfn main() { let p = geo.Point(wide=1); p.go(yards=p.wide); own.f(); quote(\"\"); }\n";
+    files.write("main.ty", main)?;
+    files.write("other.ty", "import geo;\nfn main() {}\n")?;
+    let play = start(files, ["main.ty", "other.ty"]);
+    play.put("main.ty", 1, main);
+    for sample in [
+        ("let |p", "p, exact True, 1 programs, in main.ty"),
+        ("p.|wide", "wide, exact True, 2 programs, in geo.ty main.ty"),
+        ("geo.|Point", "Point Self, exact True, 2 programs, in geo.ty main.ty"),
+        ("p.|go", "go, exact False, 2 programs, in geo.ty main.ty"),
+        ("(|yards=", "yards, exact True, 2 programs, in geo.ty main.ty"),
+        ("|geo.", ", exact True, 2 programs, in main.ty"),
+        ("|quote(", "quote, exact True, 1 programs, in <std>/json.ty main.ty"),
+    ] {
+        want_text(chosen(play, "main.ty", sample[0]), sample[1], sample[0])?;
+    }
+    return Ok(None);
+}
+
+# Files that change while nobody tells. The answer is about those that are there in the end.
+fn unnoticed(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    files.write("main.ty", MAIN)?;
+    files.write("second.ty", "fn main() {}\n")?;
+    let play = start(files, ["main.ty", "second.ty", "late.ty"]);
+    play.put("main.ty", 1, MAIN);
+    let first = "geo.ty 1:8 far\ngeo.ty 2:17 far\nmain.ty 2:17 far";
+    want_text(uses(play, "main.ty", "|far"), first, "at the beginning")?;
+    # A program that did not have it before.
+    files.write("second.ty", MAIN)?;
+    want_text(uses(play, "main.ty", "|far"), f"{first}\nsecond.ty 2:17 far", "one more program")?;
+    # What a name means can change without the file that it is in.
+    files.write("make.ty", "import a.A;\npub fn make() -> A { return A(); }\n")?;
+    files.write("a.ty", "pub struct A {}\nimpl A { pub fn go(self) {} }\npub struct B {}\nimpl B { pub fn go(self) {} }\n")?;
+    let caller = "import make;\nfn main() { make.make().go(); }\n";
+    play.put("main.ty", 2, caller);
+    play.put("a.ty", 1, "pub struct A {}\nimpl A { pub fn go(self) {} }\npub struct B {}\nimpl B { pub fn go(self) {} }\n");
+    want_text(uses(play, "a.ty", "A { pub fn |go"), "a.ty 2:17 go\nmain.ty 2:25 go", "one of two")?;
+    files.write("make.ty", "import a.B;\npub fn make() -> B { return B(); }\n")?;
+    want_text(uses(play, "a.ty", "A { pub fn |go"), "a.ty 2:17 go", "it is the other one now")?;
+    want_text(uses(play, "main.ty", "|go"), "a.ty 4:17 go\nmain.ty 2:25 go", "asked where it is used")?;
+    # A program that is there just before the answer, which no other one can miss.
+    files.write("geo.ty", GEO)?;
+    play.put("main.ty", 3, MAIN);
+    ask_uses(play, "main.ty", "|far", True, True);
+    step_until(play, "Answer");
+    files.write("late.ty", MAIN)?;
+    let all = "geo.ty 1:8 far\ngeo.ty 2:17 far\nlate.ty 2:17 far\nmain.ty 2:17 far\nsecond.ty 2:17 far";
+    want_text(show_uses(play, answer_of(play)), all, "a program that comes last")?;
+    # Why something cannot be done has to be right as well.
+    ask_uses(play, "main.ty", "|far", True, True);
+    step_until(play, "Collect");
+    match play.session.tasks.items[0].work {
+        TaskWork.References(asked) => { asked.held.entries = 0; }
+        TaskWork.Done => {}
+    }
+    files.remove("late.ty")?;
+    return want_text(show_uses(play, answer_of(play)), all.replace("late.ty 2:17 far\n", ""), "a reason that is out of date");
+}
+
+# Something changes whenever a request is about to be answered, or whenever it begins.
+fn restless(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    files.write("main.ty", MAIN)?;
+    let play = start(files, ["main.ty", "late.ty"]);
+    play.put("main.ty", 1, MAIN);
+    let session = play.session;
+    let all = "geo.ty 1:8 far\ngeo.ty 2:17 far\nmain.ty 2:17 far";
+    let no = "! files keep changing on disk; try again";
+    # So often it changes, and what comes of that.
+    for times in [1, 2, 3] {
+        ask_uses(play, "main.ty", "|far", True, True);
+        for i in range(times) {
+            step_until(play, "Answer");
+            want(session.tasks.items[0].attempt.number == i + 1, f"attempt {i + 1}")?;
+            files.write("geo.ty", GEO + "".join(["#" for _ in range(10 * times + i)]))?;
+            let _ = session.step_task(0);
+        }
+        want_text(show_uses(play, answer_of(play)), if_less(times, all, no), f"changed {times} times")?;
+    }
+    # An entry that is there whenever it was not a moment ago.
+    ask_uses(play, "main.ty", "|far", True, True);
+    ask_uses(play, "main.ty", "|far", True, True, 2);
+    let mut is_there = False;
+    let mut steps = 0;
+    while len(session.tasks.items) == 2 {
+        if session.tasks.items[0].attempt.checks_left is None or stage_of(play) == "Answer" {
+            if is_there { files.remove("late.ty")?; } else { files.write("late.ty", MAIN)?; }
+            is_there = not is_there;
+        }
+        want(steps < 100, "a request that is never given up")?;
+        let _ = session.step_task(0);
+        steps += 1;
+    }
+    want(no[2:] in "".join(session.outbox), "the first one is given up")?;
+    let ending = if is_there { "\nlate.ty 2:17 far" } else { "" };
+    let sorted_all = all.replace("\nmain.ty", f"{ending}\nmain.ty");
+    return want_text(show_uses(play, answer_of(play)), sorted_all, "the next one has better luck");
+}
+
+fn if_less(times: int, some: str, other: str) -> str {
+    return if times < 3 { some } else { other };
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return left_alone(files); }
+        1 => { return other_texts(files); }
+        2 => { return unnoticed(files); }
+        3 => { return own_place(files); }
+        4 => { return choices(files); }
+        _ => { return restless(files); }
+    }
+}
+
+pub fn run_lsp_trial_self_test() {
+    let labels = [
+        "files that are gone for a while",
+        "texts that nobody else has",
+        "files that change in silence",
+        "a file that stays in its place",
+        "what is looked for",
+        "files that change all the time",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}

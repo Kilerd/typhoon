@@ -1,0 +1,268 @@
+# What a request keeps from one step to the next, where each step has checked one program. All
+# of it is paid for before it is kept, and there is only so much: a request that needs more
+# fails, instead of telling half of the truth.
+#
+# Two programs give the same file two numbers, so a file has a number of its own here. With it a
+# name has a `place` as in `sema.query_hunt`, whichever program it was found in.
+
+import lsp.trial.TrialResult;
+import lsp.work.Root;
+import sema.query_hunt.Hit;
+import sema.query_hunt.parts;
+import sema.query_hunt.place;
+
+# So many things may be kept,
+pub const MAX_ENTRIES: int = 200000;
+
+# and so many bytes of text.
+pub const MAX_BYTES: int = 64 * 1024 * 1024;
+
+# What a request says that needs more than that, or more than one program may have.
+pub const TOO_MANY: str = "the name is used in too many places";
+
+pub struct Held {
+    # How many more things may be kept, and how many bytes of text.
+    entries: int
+    bytes: int
+    # The numbers of files, by their names as in `World.text_of`, and of what has no source, by
+    # `=` and its key.
+    numbers: dict<str, int>
+    names: list<str>
+    # What has no source, by the number of its key and the place of what has it. As a meaning it
+    # is -(i + 1), where `i` is its number.
+    natives: dict<tuple<int, int>, int>
+    # Every name with what it means there and by which `import`, as in `Hit`, and where it ends.
+    hits: dict<tuple<int, int, int>, int>
+    # The names that an `import` binds after an `as`, as far as one of the hits goes by them.
+    explicit: set<int>
+    # The methods that implement each other, both ways.
+    links: dict<int, list<int>>
+    # What is wanted: with each method, all that it is linked to. Those in `grown` are new, and
+    # nobody has looked for the roots that have them.
+    family: set<int>
+    grown: list<int>
+    # The roots to look into, in the order in which they were found, and how many of them were.
+    roots: list<Root>
+    known: set<str>
+    done: int
+}
+
+impl Held {
+    pub fn new() -> Self {
+        return Held.with_room(MAX_ENTRIES, MAX_BYTES);
+    }
+
+    # One that can keep less, for a test.
+    pub fn with_room(entries: int, bytes: int) -> Self {
+        return Held(
+            entries=entries,
+            bytes=bytes,
+            numbers={},
+            names=[],
+            natives={},
+            hits={},
+            explicit=set(),
+            links={},
+            family=set(),
+            grown=[],
+            roots=[],
+            known=set(),
+            done=0,
+        );
+    }
+
+    # Pays for one more thing, with so many bytes of text. `False` if there is not enough left.
+    pub fn take(self, bytes: int) -> bool {
+        if self.entries == 0 or bytes > self.bytes {
+            return False;
+        }
+        self.entries -= 1;
+        self.bytes -= bytes;
+        return True;
+    }
+
+    # The number of `name`, or `None` if there is no room for it.
+    pub fn number_of(self, name: str) -> int | None {
+        let known = self.numbers.get(name);
+        if known is not None {
+            return known;
+        }
+        if not self.take(name.byte_len()) {
+            return None;
+        }
+        self.numbers[name] = len(self.names);
+        self.names.append(name);
+        return len(self.names) - 1;
+    }
+
+    # ---- Roots ----
+
+    # Lets `root` be looked into, once. What this pays for is that it is looked into, so it is
+    # not given back, whatever comes out.
+    pub fn add_root(self, root: Root) -> bool {
+        if root.id in self.known {
+            return True;
+        }
+        if not self.take(0) {
+            return False;
+        }
+        self.known.add(root.id);
+        self.roots.append(root);
+        return True;
+    }
+
+    pub fn is_done(self) -> bool {
+        return self.done == len(self.roots);
+    }
+
+    # The next root to look into, or `None` if that is done.
+    pub fn next_root(self) -> Root | None {
+        if self.is_done() {
+            return None;
+        }
+        self.done += 1;
+        return self.roots[self.done - 1];
+    }
+
+    # ---- Families ----
+
+    fn add_link(self, method: int, declared: int) -> bool {
+        # A trait may have any number of implementations, but a method implements few traits.
+        if declared in self.links.get(method, []) {
+            return True;
+        }
+        if not self.take(0) {
+            return False;
+        }
+        for ends in [(method, declared), (declared, method)] {
+            let (from_, to) = ends;
+            if from_ not in self.links {
+                self.links[from_] = [];
+            }
+            self.links[from_].append(to);
+        }
+        if method in self.family or declared in self.family {
+            self.join(method);
+            self.join(declared);
+        }
+        return True;
+    }
+
+    # Lets `member` be wanted, with all that it is linked to.
+    pub fn join(self, member: int) {
+        let open = [member];
+        while len(open) > 0 {
+            let next = open.pop();
+            if next in self.family {
+                continue;
+            }
+            self.family.add(next);
+            self.grown.append(next);
+            for other in self.links.get(next, []) {
+                open.append(other);
+            }
+        }
+    }
+}
+
+# What one program has found, on its way into `held`.
+pub struct Merge {
+    held: Held
+    found: TrialResult
+    # The numbers of its files there, or -1 as long as nobody has asked.
+    files: list<int>
+}
+
+impl Merge {
+    pub fn new(held: Held, found: TrialResult) -> Self {
+        return Merge(held=held, found=found, files=[-1 for _ in found.table.ids]);
+    }
+
+    # A place in the program as one of `held`, or `None` if there is no room.
+    pub fn place_of(self, at: int) -> int | None {
+        let (file, start) = parts(at);
+        if self.files[file] < 0 {
+            let number = self.held.number_of(self.found.name_of(file));
+            if number is None {
+                return None;
+            }
+            self.files[file] = number;
+        }
+        return place((self.files[file], start, start));
+    }
+
+    # The same for one that is -1 if there is none.
+    fn place_or_none(self, at: int) -> int | None {
+        return if at < 0 { at } else { self.place_of(at) };
+    }
+
+    fn meaning_of(self, hit: Hit) -> int | None {
+        if hit.meaning >= 0 {
+            return self.place_of(hit.meaning);
+        }
+        let native = self.found.hunt.natives[-hit.meaning - 1];
+        let key = self.held.number_of(f"={native.key}");
+        if key is None {
+            return None;
+        }
+        let owner = self.place_or_none(native.owner);
+        if owner is None {
+            return None;
+        }
+        let natives = self.held.natives;
+        if (key, owner) not in natives {
+            natives[(key, owner)] = len(natives);
+        }
+        return -natives[(key, owner)] - 1;
+    }
+
+    fn add_hit(self, hit: Hit) -> bool {
+        let at = self.place_of(hit.at);
+        if at is None {
+            return False;
+        }
+        let meaning = self.meaning_of(hit);
+        if meaning is None {
+            return False;
+        }
+        let via = self.place_or_none(hit.via);
+        if via is None {
+            return False;
+        }
+        let held = self.held;
+        if (at, meaning, via) in held.hits {
+            return True;
+        }
+        if not held.take(0) {
+            return False;
+        }
+        held.hits[(at, meaning, via)] = hit.end;
+        if hit.via in self.found.explicit {
+            held.explicit.add(via);
+        }
+        return True;
+    }
+
+    # Adds all of it. `False` if there is no room, and then what was added is of no use.
+    pub fn add_all(self) -> bool {
+        for hit in self.found.hunt.hits {
+            if not self.add_hit(hit) {
+                return False;
+            }
+        }
+        for link in self.found.hunt.links {
+            let method = self.place_of(link[0]);
+            if method is None {
+                return False;
+            }
+            let declared = self.place_of(link[1]);
+            if declared is None {
+                return False;
+            }
+            if not self.held.add_link(method, declared) {
+                return False;
+            }
+        }
+        return True;
+    }
+}

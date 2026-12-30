@@ -5,6 +5,7 @@ import std.json.JsonWriter;
 
 import lsp.json;
 import lsp.json.JsonValue;
+import lsp.options.Field;
 import lsp.positions.Position;
 import lsp.uri as uris;
 
@@ -20,7 +21,7 @@ impl Features {
         match method {
             "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
             "textDocument/hover" | "textDocument/definition" => { return True; }
-            "textDocument/documentSymbol" => { return True; }
+            "textDocument/documentSymbol" | "textDocument/references" => { return True; }
             "workspace/textDocumentContent" => { return self.with_contents; }
             _ => { return False; }
         }
@@ -45,6 +46,7 @@ impl Features {
         w.field_bool("documentFormattingProvider", True);
         w.field_bool("hoverProvider", True);
         w.field_bool("definitionProvider", True);
+        w.field_bool("referencesProvider", True);
         w.field_bool("documentSymbolProvider", True);
         if self.with_contents {
             w.key("workspace");
@@ -83,6 +85,7 @@ fn needs_params(method: str) -> bool {
         "textDocument/hover" | "textDocument/definition" | "workspace/textDocumentContent" => {
             return True;
         }
+        "textDocument/references" => { return True; }
         _ => { return False; }
     }
 }
@@ -115,6 +118,12 @@ pub fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
     }
     let line = coordinate(position, "line")?;
     return Ok((uri, Position(line=line, character=coordinate(position, "character")?)));
+}
+
+# Whether the client wants to see the places as well where something is declared. The language
+# server protocol says so in a `context`, which must be there; one that is not says no.
+pub fn wants_declaration(params: JsonValue) -> Result<bool, str> {
+    return Field(name="context", value=params.field("context")).object()?.inner("includeDeclaration").flag();
 }
 
 # Whether `params` can be those of `method`. It is asked before anything is done, so that a

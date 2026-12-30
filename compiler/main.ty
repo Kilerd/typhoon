@@ -24,9 +24,11 @@ import lsp.look_tests;
 import lsp.order_tests;
 import lsp.outline_tests;
 import lsp.query_tests as lsp_query_tests;
+import lsp.references_tests;
 import lsp.session_tests;
 import lsp.task_tests;
 import lsp.tests as lsp_tests;
+import lsp.trial_tests;
 import lsp.wake_tests;
 import lsp.work_tests;
 import parser.p1_tests;
@@ -545,6 +547,8 @@ fn run_self_test() {
     definition_tests.run_lsp_definition_self_test();
     outline_tests.run_lsp_outline_self_test();
     task_tests.run_lsp_task_self_test();
+    references_tests.run_lsp_references_self_test();
+    trial_tests.run_lsp_trial_self_test();
     print("bootstrap self-test ok");
 }
 

@@ -79,6 +79,8 @@ mod lsp_memory;
 mod lsp_outline;
 #[path = "native/lsp_query.rs"]
 mod lsp_query;
+#[path = "native/lsp_references.rs"]
+mod lsp_references;
 #[path = "native/match_scale.rs"]
 mod match_scale;
 #[path = "native/net.rs"]
@@ -125,6 +127,7 @@ fn suites() -> Vec<Suite> {
         ("lsp_memory", lsp_memory::tests()),
         ("lsp_outline", lsp_outline::tests()),
         ("lsp_query", lsp_query::tests()),
+        ("lsp_references", lsp_references::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),

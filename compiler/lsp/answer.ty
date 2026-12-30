@@ -71,6 +71,12 @@ impl Answer {
         return self.take(length + 1);
     }
 
+    pub fn null(self) {
+        if self.value(4) {
+            self.w.null();
+        }
+    }
+
     pub fn begin_object(self) {
         if self.begin() {
             self.w.begin_object();

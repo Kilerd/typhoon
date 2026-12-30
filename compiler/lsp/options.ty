@@ -33,20 +33,20 @@ pub struct Options {
 }
 
 # The value of a field, and what an error calls it.
-struct Field {
+pub struct Field {
     name: str
     value: JsonValue | None
 }
 
 impl Field {
-    fn inner(self, name: str) -> Field {
+    pub fn inner(self, name: str) -> Field {
         let outer = self.value;
         let value: JsonValue | None = if outer is None { None } else { outer.field(name) };
         return Field(name=f"{self.name}.{name}", value=value);
     }
 
     # The field itself if there is something in it, and that is an object.
-    fn object(self) -> Result<Field, str> {
+    pub fn object(self) -> Result<Field, str> {
         let value = self.value;
         if value is None {
             return Ok(self);
@@ -73,7 +73,7 @@ impl Field {
         }
     }
 
-    fn flag(self) -> Result<bool, str> {
+    pub fn flag(self) -> Result<bool, str> {
         let value = self.value;
         if value is None {
             return Ok(False);

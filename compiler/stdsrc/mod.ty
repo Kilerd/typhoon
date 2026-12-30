@@ -81,6 +81,16 @@ impl StdSources {
         return None;
     }
 
+    # What is in the file that diagnostics call `name`.
+    pub fn source_of(self, name: str) -> str | None {
+        for module in self.modules {
+            if module.display_name == name {
+                return module.source;
+            }
+        }
+        return None;
+    }
+
     # Returns the sorted, deduplicated names of direct child submodules of
     # `parent` in this table.
     pub fn direct_submodules(self, parent: str) -> list<str> {

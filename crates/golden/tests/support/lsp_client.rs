@@ -510,17 +510,31 @@ impl Client {
     /// once that the server always has something to read, if its stdin is wide.
     #[track_caller]
     pub(super) fn flood_until_published(&mut self, body: &str, limit: Duration) {
+        let before = self.history.len();
+        self.flood_until(body, limit, |client, _| client.history.len() > before);
+    }
+
+    /// The same until there is an answer to a request.
+    #[track_caller]
+    pub(super) fn flood_until_answered(&mut self, body: &str, limit: Duration) {
+        self.flood_until(body, limit, |_, last| last.find("method").is_none());
+    }
+
+    #[track_caller]
+    fn flood_until(&mut self, body: &str, limit: Duration, is_it: impl Fn(&Client, &Json) -> bool) {
         let done = Arc::new(AtomicBool::new(false));
         let input = self.stdin.as_ref().expect("stdin is open");
         let one = frame(body.as_bytes());
         let job = Job::Until(one.repeat((4 << 20) / one.len()), Arc::clone(&done));
         input.todo.send(job).expect("the writing thread");
-        let before = self.history.len();
         let deadline = Instant::now() + limit;
-        while self.history.len() == before && self.next(deadline).is_some() {}
+        let mut found = false;
+        while !found && let Some(last) = self.next(deadline) {
+            found = is_it(self, &last);
+        }
         done.store(true, Ordering::Relaxed);
         self.written().expect("write to the server");
-        assert!(self.history.len() > before, "no result, but more input");
+        assert!(found, "no result, but more input");
     }
 
     /// Waits until the documents have been told exactly `expected`, each as

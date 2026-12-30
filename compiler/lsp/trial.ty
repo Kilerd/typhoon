@@ -1,0 +1,321 @@
+# Checking a program once more, to look for some names in it, or to see what an edit would do.
+# Nobody is told what is found but the caller, and nothing that the session has is changed.
+#
+# It is done with the files as the last check has read them: a file of an open document as it
+# is in the editor, and any other one as it was on disk. The disk itself is not asked. So
+# many programs that are checked one after the other fit together, and whether all of them
+# are right about the disk is a single question at the end, see `Session.is_fresh`.
+
+import ast.items.ParsedModule;
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import loader.provider.FrozenProvider;
+import loader.provider.SourceProvider;
+import lsp.analysis.Run;
+import lsp.answers;
+import lsp.answers.AnswerBook;
+import lsp.diagnostics.FileTable;
+import lsp.documents.Document;
+import lsp.documents.Documents;
+import lsp.ledger.Ledger;
+import lsp.snapshot;
+import lsp.uri as uris;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import lsp.work.Work;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
+import sema.query.SymbolKind;
+import sema.query_hunt.Hunt;
+import sema.query_hunt.parts;
+import sema.query_hunt.place;
+import sema.types_core.CHECK_ROOM;
+import sema.types_core.TypeRoom;
+import stdsrc.mod.StdSources;
+import support.path as path_util;
+
+# What there is to know about the files, all of it from the last check of each root.
+pub struct World {
+    docs: Documents
+    jobs: Work
+    ledger: Ledger
+    answers: AnswerBook
+    std_sources: StdSources
+    # For the log.
+    notes: list<str>
+}
+
+impl World {
+    # The text of the file `name`, which is a `Document.id()`, or one of the standard library.
+    pub fn text_of(self, name: str) -> str | None {
+        if uris.is_std_name(name) {
+            return self.std_sources.source_of(name);
+        }
+        let text = self.docs.texts.get(name);
+        return if text is None { self.ledger.disk_text(name) } else { text };
+    }
+
+    # The roots that have loaded it.
+    pub fn roots_with(self, name: str) -> list<Root> {
+        if not uris.is_std_name(name) {
+            return [root for root in self.jobs.all() if name in root.loaded];
+        }
+        let roots: list<Root> = [];
+        for root in self.jobs.all() {
+            let known = root.snapshot;
+            if known is not None {
+                if known.has_std(name) {
+                    roots.append(root);
+                }
+            }
+        }
+        return roots;
+    }
+}
+
+# What to look for in a program.
+pub union Wanted {
+    # All that one name of a document means, the one that begins at the byte `start`.
+    One(document: Document, start: int)
+    # Everything that is called like one of these.
+    Names(Names)
+}
+
+pub struct Names {
+    texts: list<str>
+    # What is meant, by the file, as in `World.text_of`, and the byte where its name begins. For
+    # a module that is 0, and it is called as its file is in the program.
+    targets: list<tuple<str, int>>
+    # Whether nothing counts that means something else.
+    is_exact: bool
+    # The only file to look at, or `None` for all.
+    file: str | None
+}
+
+pub enum TrialState {
+    # There is a mistake in the syntax or an `import`. No name has a meaning.
+    Broken
+    # It needs more room than there is, so nothing that was found counts.
+    Void
+    # It has reached a limit of the checker, and there may be more names than those found.
+    Cut
+    Whole
+}
+
+pub struct TrialResult {
+    state: TrialState
+    # The file of the document that was asked about, or `None` if that has another text.
+    asked: int | None
+    # The files by their numbers, and what is in them.
+    table: FileTable
+    hunt: Hunt
+    # The names that an `import` binds after an `as`, by their places.
+    explicit: set<int>
+    diags: list<diag_types.Diagnostic>
+    index: QueryIndex
+}
+
+impl TrialResult {
+    # Whether nothing that was found counts.
+    pub fn is_void(self) -> bool {
+        return self.state == TrialState.Broken or self.state == TrialState.Void;
+    }
+
+    # The file with the number `file`, as in `World.text_of`.
+    pub fn name_of(self, file: int) -> str {
+        return name_in(self.table, file);
+    }
+
+    # What is declared with the name at the place `at`, or `None` if that is a variable or a
+    # descriptor.
+    pub fn kind_of(self, at: int) -> SymbolKind | None {
+        let (file, start) = parts(at);
+        if start == 0 {
+            return SymbolKind.Module;
+        }
+        let known = self.index.named_at((file, start, start));
+        return if known is None { None } else { self.index.symbols[known].kind };
+    }
+}
+
+fn name_in(table: FileTable, file: int) -> str {
+    let id = table.ids[file];
+    return if id is None { table.sources.files[file].name } else { id };
+}
+
+# The last name in the path of a module.
+fn last_of(path: str) -> str {
+    let names = path.split(".");
+    return names[len(names) - 1];
+}
+
+pub struct Trial {
+    root: Root
+    # The files of the root, by `Document.id()`. What is changed here is changed for this check
+    # alone.
+    texts: dict<str, str>
+    files: SourceProvider
+}
+
+impl Trial {
+    # Checks `root` once more, when that is right about the disk.
+    pub fn new(world: World, root: Root) -> Self {
+        let paths: dict<str, str> = {};
+        for path in root.paths {
+            paths[path] = root.paths[path];
+        }
+        if root.kind == RootKind.File {
+            paths[root.logical] = root.own;
+        }
+        let texts: dict<str, str> = {};
+        for id in root.loaded {
+            let text = world.text_of(id);
+            if text is not None {
+                texts[id] = text;
+            }
+        }
+        let files = FrozenProvider.new(texts, paths, files_below(world.answers, root));
+        return Trial(root=root, texts=texts, files=SourceProvider.Frozen(files));
+    }
+
+    pub fn run(self, wanted: Wanted, std_sources: StdSources) -> TrialResult {
+        let run = Run.new(self.root, self.texts, self.files, True, std_sources);
+        let modules = run.load();
+        let table = run.table();
+        let result = TrialResult(
+            state=TrialState.Broken,
+            asked=None,
+            table=table,
+            hunt=Hunt.of_names([]),
+            explicit=set(),
+            diags=run.diags.items,
+            index=QueryIndex.new(run.sources, set()),
+        );
+        match wanted {
+            Wanted.One(document=document, ..) => { result.asked = file_in(table, document); }
+            Wanted.Names(_) => {}
+        }
+        if modules is Err {
+            return result;
+        }
+        if run.diags.has_errors() {
+            return result;
+        }
+        result.explicit = explicit_names(modules);
+        result.hunt = hunt_for(wanted, table, modules, result.asked);
+        result.index = QueryIndex.hunting(run.sources, files_for(wanted, table, result), result.hunt);
+        let room = TypeRoom.new(CHECK_ROOM);
+        let options = CheckOptions(
+            mode=run.mode(),
+            needs_main=run.needs_main(),
+            index=result.index,
+            room=room,
+        );
+        pipeline.check_for_tools(modules, std_sources, run.diags, options);
+        if room.is_spent {
+            result.state = TrialState.Void;
+        } else if result.index.is_cut {
+            result.state = TrialState.Cut;
+        } else {
+            result.state = TrialState.Whole;
+        }
+        return result;
+    }
+}
+
+# The paths of the modules that are below those of `root`, which it may not have loaded.
+fn files_below(book: AnswerBook, root: Root) -> list<str> {
+    let paths: list<str> = [];
+    let known = book.of(root.id);
+    for module in known {
+        let dir = path_util.join(known[module].dir, module.replace(".", "/"));
+        for name in answers.names_of(known[module].answers.below) {
+            paths.append(f"{dir}/{name}.ty");
+        }
+    }
+    return paths;
+}
+
+# The file in `table` that is `document`, with the same text.
+fn file_in(table: FileTable, document: Document) -> int | None {
+    let paths = [source.name for source in table.sources.files];
+    let texts = [source.text for source in table.sources.files];
+    return snapshot.file_among(paths, table.ids, texts, document);
+}
+
+# The names after an `as` in the files of the project.
+fn explicit_names(modules: list<ParsedModule>) -> set<int> {
+    let places: set<int> = set();
+    for parsed in modules {
+        if parsed.is_std {
+            continue;
+        }
+        for item in parsed.module.imports {
+            let alias = item.alias;
+            if alias is not None {
+                places.add(place(alias.span));
+            }
+        }
+    }
+    return places;
+}
+
+fn hunt_for(wanted: Wanted, table: FileTable, modules: list<ParsedModule>, asked: int | None) -> Hunt {
+    match wanted {
+        Wanted.One(start=start, ..) => {
+            return if asked is None { Hunt.of_names([]) } else { Hunt.of_place(place((asked, start, start))) };
+        }
+        Wanted.Names(names) => {
+            let hunt = Hunt.of_names(names.texts);
+            let known = [name_in(table, file) for file in range(len(table.ids))];
+            for target in names.targets {
+                let (name, start) = target;
+                for parsed in modules {
+                    # A file may be there twice, under two names.
+                    if known[parsed.file] != name {
+                        continue;
+                    }
+                    hunt.aliased.add(place((parsed.file, start, start)));
+                    if start == 0 {
+                        hunt.names.add(last_of(parsed.path));
+                    }
+                }
+            }
+            if names.is_exact {
+                hunt.only = hunt.aliased;
+            }
+            return hunt;
+        }
+    }
+}
+
+# The files in which there may be something that is wanted. An `import` gives another name to
+# something only after it has named it, and `Self` is only where the name of a type is.
+fn files_for(wanted: Wanted, table: FileTable, result: TrialResult) -> set<int> {
+    let files: set<int> = set();
+    match wanted {
+        Wanted.One(..) => {
+            let asked = result.asked;
+            if asked is not None {
+                files.add(asked);
+            }
+        }
+        Wanted.Names(names) => {
+            let texts = [name for name in result.hunt.names if name != "Self"];
+            for file in range(len(table.ids)) {
+                if names.file is not None and names.file != name_in(table, file) {
+                    continue;
+                }
+                let source = table.sources.text(file);
+                for text in texts {
+                    if text in source {
+                        files.add(file);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return files;
+}

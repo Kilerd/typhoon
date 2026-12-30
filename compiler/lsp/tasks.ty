@@ -5,6 +5,7 @@
 import lsp.positions.Position;
 import lsp.protocol;
 import lsp.protocol.RequestId;
+import lsp.references.References;
 
 # So many can wait.
 pub const MAX_TASKS: int = 64;
@@ -68,8 +69,17 @@ impl Turns {
 pub union TaskWork {
     # It is not there any more.
     Done
-    # Only waits until everything is checked.
-    Settle
+    References(References)
+}
+
+impl TaskWork {
+    # The same before anything was done for it.
+    pub fn again(self) -> Self {
+        match self {
+            TaskWork.Done => { return TaskWork.Done; }
+            TaskWork.References(work) => { return TaskWork.References(work.again()); }
+        }
+    }
 }
 
 # A task counts on the world to stand still from one step to the next. If it does not, the task

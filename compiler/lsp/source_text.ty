@@ -2,6 +2,7 @@
 # not too long. Several pieces of one file share its bytes.
 
 import diag.types as diag_types;
+import lexer.cursor;
 import lexer.mod as lexer;
 import lexer.token.Token;
 import lexer.token.TokenKind;
@@ -14,6 +15,26 @@ pub fn char_start(raw: bytes, start: int, end: int) -> int {
         at -= 1;
     }
     return at;
+}
+
+# Where the name begins in `raw` that has the byte `offset`, or ends there, or `None` if there
+# is none. A keyword is like a name here.
+pub fn name_at(raw: bytes, offset: int) -> int | None {
+    let mut start = offset;
+    while start > 0 and cursor.is_ident_continue(raw[start - 1]) {
+        start -= 1;
+    }
+    let is_name = start < len(raw) and cursor.is_ident_start(raw[start]);
+    return if is_name { start } else { None };
+}
+
+# Where the name that begins at `start` is over.
+pub fn name_end(raw: bytes, start: int) -> int {
+    let mut end = start;
+    while end < len(raw) and cursor.is_ident_continue(raw[end]) {
+        end += 1;
+    }
+    return end;
 }
 
 # `raw` as text, cut where a character begins if it is longer than `most` bytes.

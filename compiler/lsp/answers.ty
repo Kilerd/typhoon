@@ -47,6 +47,11 @@ pub fn text_of(names: list<str>) -> str {
     return "".join([f"{name}/" for name in names]);
 }
 
+# Those names again.
+pub fn names_of(text: str) -> list<str> {
+    return [name for name in text.split("/") if name != ""];
+}
+
 impl AnswerBook {
     pub fn new() -> Self {
         let by_root: dict<str, dict<str, Shared>> = {};

@@ -53,25 +53,28 @@ pub fn location_of(found: Found, document: Document, docs: Documents, with_std: 
     }
     let snapshot = found.snapshot;
     let (file, id) = (at[0], snapshot.ids[at[0]]);
-    let mut uri: str | None = None;
-    if id is None {
-        if with_std {
-            uri = std_document(snapshot.paths[file], snapshot.texts[file], document, docs);
-        }
-    } else if id == document.id() {
-        # The same file can be open under another name as well.
-        uri = document.uri;
-    } else {
-        let known = docs.uris_of(id);
-        if len(known) > 0 {
-            uri = known[0];
-        }
-    }
+    let name = if id is None { snapshot.paths[file] } else { id };
+    let uri = uri_for(name, snapshot.texts[file], document, docs, with_std);
     if uri is None {
         return None;
     }
     let lines = LineIndex.new(snapshot.texts[file].encode());
     return Location(uri=uri, lines=lines, start=at[1], end=at[2]);
+}
+
+# What to call the file `name` with the text `text` in the answer to a question about `asked`,
+# or `None` if no editor can show places in it. `name` is a `Document.id()`, or that of a file
+# of the standard library.
+pub fn uri_for(name: str, text: str, asked: Document, docs: Documents, with_std: bool) -> str | None {
+    if uris.is_std_name(name) {
+        return if with_std { std_document(name, text, asked, docs) } else { None };
+    }
+    if name == asked.id() {
+        # The same file can be open under another name as well.
+        return asked.uri;
+    }
+    let known = docs.uris_of(name);
+    return if len(known) > 0 { known[0] } else { None };
 }
 
 # The URI of the file `name` of the standard library, in which the place is one of `text`. If
@@ -108,13 +111,5 @@ pub fn write(w: JsonWriter, location: Location | None) {
 # The text of the file of the standard library that `uri` stands for.
 pub fn std_text(uri: str, std_sources: StdSources) -> str | None {
     let name = uris.std_name(uri);
-    if name is None {
-        return None;
-    }
-    for module in std_sources.modules {
-        if module.display_name == name {
-            return module.source;
-        }
-    }
-    return None;
+    return if name is None { None } else { std_sources.source_of(name) };
 }

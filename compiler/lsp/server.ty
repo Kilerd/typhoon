@@ -17,13 +17,17 @@ import lsp.ledger;
 import lsp.options;
 import lsp.outline;
 import lsp.outline.Form;
+import lsp.positions.Position;
 import lsp.project.Project;
 import lsp.protocol;
 import lsp.protocol.Message;
 import lsp.protocol.RequestId;
+import lsp.references.References;
 import lsp.requests;
 import lsp.requests.Features;
 import lsp.session.Session;
+import lsp.tasks.Task;
+import lsp.tasks.TaskWork;
 import lsp.tasks.Turn;
 import lsp.tasks.Turns;
 import lsp.transport;
@@ -199,6 +203,7 @@ impl Server {
             "textDocument/formatting" => { self.format(id, params); }
             "textDocument/hover" | "textDocument/definition" => { self.answer(id, method, params); }
             "textDocument/documentSymbol" => { self.symbols(id, params); }
+            "textDocument/references" => { self.find_references(id, params); }
             "workspace/textDocumentContent" => { self.std_text(id, params); }
             _ => {}
         }
@@ -391,6 +396,34 @@ impl Server {
         }
         self.send(protocol.finish(w));
         # There may have been a check.
+        self.flush();
+    }
+
+    # Asks where the name at a place is used. That takes some time, so it waits.
+    fn find_references(self, id: RequestId, params: JsonValue) {
+        let place = requests.place_in(params);
+        if place is Err {
+            self.refuse(id, place);
+            return;
+        }
+        let with_declaration = requests.wants_declaration(params);
+        if with_declaration is Err {
+            self.refuse(id, with_declaration);
+            return;
+        }
+        let asked = References.new(with_declaration, self.features.with_contents);
+        self.let_wait(id, place, TaskWork.References(asked), None);
+    }
+
+    # Lets a request about a place in a document wait. `wrong` as in `TaskQueue.add`.
+    fn let_wait(self, id: RequestId, place: tuple<str, Position>, asked: TaskWork, wrong: str | None) {
+        let document = self.session.docs.by_uri.get(place[0]);
+        if document is None {
+            self.refuse(id, "the document is not open");
+            return;
+        }
+        let task = Task.new(id, document.uri, place[1], asked);
+        self.session.tasks.add(task, wrong, self.session.outbox);
         self.flush();
     }
 

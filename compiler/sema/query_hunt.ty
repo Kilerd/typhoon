@@ -8,6 +8,11 @@ pub fn place(span: tuple<int, int, int>) -> int {
     return (span[0] << 40) + span[1];
 }
 
+# The file and the byte in it, of a `place`.
+pub fn parts(at: int) -> tuple<int, int> {
+    return (at >> 40, at & 0xFFFFFFFFFF);
+}
+
 # How much is kept of one program.
 pub const MAX_HITS: int = 200000;
 

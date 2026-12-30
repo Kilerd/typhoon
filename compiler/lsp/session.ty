@@ -5,23 +5,29 @@
 
 import lsp.analysis;
 import lsp.analysis.Outcome;
+import lsp.answer;
+import lsp.answer.Answer;
 import lsp.answers.AnswerBook;
 import lsp.definition;
 import lsp.definition.Location;
 import lsp.documents.Document;
 import lsp.documents.Documents;
 import lsp.documents.Folder;
+import lsp.held;
 import lsp.ledger.Ledger;
 import lsp.look.Look;
 import lsp.positions.Position;
 import lsp.project as projects;
 import lsp.project.Project;
 import lsp.protocol;
+import lsp.references.Progress;
 import lsp.snapshot.Found;
 import lsp.tasks;
 import lsp.tasks.Attempt;
+import lsp.tasks.Task;
 import lsp.tasks.TaskQueue;
 import lsp.tasks.TaskWork;
+import lsp.trial.World;
 import lsp.uri as uris;
 import lsp.work;
 import lsp.work.Root;
@@ -313,19 +319,82 @@ impl Session {
             }
             return "settle";
         }
+        let document = self.docs.by_uri.get(task.uri);
+        if document is None {
+            # Closing it answers whoever waits, so this does not happen.
+            self.drop_tasks();
+            return "nothing";
+        }
         if revision != self.jobs.revision {
             self.start_again(now);
             return "start again";
         }
         match task.work {
-            TaskWork.Settle => {
-                let w = protocol.begin_result(task.id);
-                w.null();
-                self.tasks.finish(0, protocol.finish(w), self.outbox);
+            TaskWork.References(asked) => {
+                let said = f"references {asked.stage.name}";
+                let progress = asked.step(self.world(), document, task.position, self.root_for(document));
+                match progress {
+                    Progress.Going => {}
+                    Progress.Ready => {
+                        if self.is_fresh() {
+                            let out = Answer.new(protocol.begin_result(task.id), answer.MAX_ANSWER);
+                            asked.write(out, self.world(), document);
+                            self.send(out);
+                        } else {
+                            self.start_again(now);
+                        }
+                    }
+                    Progress.Failed(why) => { self.refuse(why, now); }
+                }
+                return f"{said}, {held.MAX_ENTRIES - asked.held.entries} entries, {held.MAX_BYTES - asked.held.bytes} bytes";
             }
             TaskWork.Done => {}
         }
-        return "answer";
+        return "";
+    }
+
+    # What the first task can know, which stands still as long as the task does not start again.
+    pub fn world(self) -> World {
+        return World(
+            docs=self.docs,
+            jobs=self.jobs,
+            ledger=self.ledger,
+            answers=self.answers,
+            std_sources=self.std_sources,
+            notes=self.notes,
+        );
+    }
+
+    # Whether everything that was read is what is there at this moment.
+    fn is_fresh(self) -> bool {
+        if not self.jobs.is_idle() or not self.project.is_settled(self.docs) {
+            return False;
+        }
+        let look = Look.new(self.docs, self.ledger, self.answers, self.std_sources);
+        for root in self.jobs.all() {
+            if look.is_outdated(root) {
+                return False;
+            }
+        }
+        return True;
+    }
+
+    # Answers the first task with `out`, unless that is too long.
+    fn send(self, out: Answer) {
+        if out.is_over() {
+            self.tasks.fail(0, protocol.REQUEST_FAILED, answer.TOO_LARGE, self.outbox);
+        } else {
+            self.tasks.finish(0, protocol.finish(out.w), self.outbox);
+        }
+    }
+
+    # Answers the first task with an error, if the reason is still right.
+    fn refuse(self, why: str, now: int) {
+        if self.is_fresh() {
+            self.tasks.fail(0, protocol.REQUEST_FAILED, why, self.outbox);
+        } else {
+            self.start_again(now);
+        }
     }
 
     # Does one thing for all roots to be checked, and to be right about the disk. Returns
@@ -372,6 +441,7 @@ impl Session {
             }
         }
         task.attempt = Attempt.new(task.attempt.number + 1);
+        task.work = task.work.again();
     }
 
     # The root to check before any input, and the one to check if there is none. See `Work`.

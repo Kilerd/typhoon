@@ -33,9 +33,6 @@ import sema.types_core.TypeRoom;
 import stdsrc.mod.StdSources;
 import support.path as path_util;
 
-# How every file of the standard library is called.
-const STD: str = "<std>/";
-
 # What the file of a root says when the check could not come to its end.
 pub const NO_ROOM: str = "this program needs more room than the editor has; the rest was not checked";
 
@@ -154,7 +151,7 @@ impl Run {
             let mut shown = name;
             if self.root.kind == RootKind.Text and source.id == 0 {
                 id = self.root.own;
-            } else if not name.startswith(STD) {
+            } else if not uris.is_std_name(name) {
                 let key = self.files.key_of(name);
                 id = if key is Err { name } else { key };
                 if path_util.is_within(self.root.boundary, name) and self.root.boundary != "/" {

@@ -57,6 +57,27 @@ impl Found {
     }
 }
 
+# The file that `document` is, of the files at `paths`, which are the `ids` and have the
+# `texts`, or `None` if it has another text by now, where every place would be wrong. A document
+# of the standard library is no file in the editor, so it goes by its name. A file can be there
+# twice, under two names: then it is the one that is called like the document, or else the
+# first.
+pub fn file_among(paths: list<str>, ids: list<str | None>, texts: list<str>, document: Document) -> int | None {
+    let std = uris.std_name(document.uri);
+    let mut best = -1;
+    for file in range(len(ids)) {
+        let id = ids[file];
+        let is_same = if id is None { paths[file] == std } else { id == document.id() };
+        if is_same and (best < 0 or paths[file] == document.logical) {
+            best = file;
+        }
+    }
+    if best < 0 {
+        return None;
+    }
+    return if texts[best] == document.text { best } else { None };
+}
+
 impl Snapshot {
     # What `index` says about the files of `table`.
     pub fn new(index: QueryIndex, table: FileTable) -> Self {
@@ -94,32 +115,9 @@ impl Snapshot {
         }
     }
 
-    # Whether the file `file` is the document. A document of the standard library is no file
-    # in the editor, so it goes by its name.
-    fn is_document(self, file: int, document: Document) -> bool {
-        let id = self.ids[file];
-        if id is not None {
-            return id == document.id();
-        }
-        return uris.std_name(document.uri) == self.paths[file];
-    }
-
-    # The file that `document` is, or `None` if it has another text by now, where every
-    # place would be wrong. A file can be there twice, under two names: then it is the one
-    # that is called like the document, or else the first.
+    # The file that `document` is, see `file_among`.
     pub fn file_of(self, document: Document) -> int | None {
-        let mut best = -1;
-        for file in range(len(self.ids)) {
-            if self.is_document(file, document) {
-                if best < 0 or self.paths[file] == document.logical {
-                    best = file;
-                }
-            }
-        }
-        if best < 0 {
-            return None;
-        }
-        return if self.texts[best] == document.text { best } else { None };
+        return file_among(self.paths, self.ids, self.texts, document);
     }
 
     # The name at `position` of the file `file`, if it is known what it means.
