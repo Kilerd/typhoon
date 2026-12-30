@@ -479,6 +479,14 @@ fn families(files: Files) -> Result<None, str> {
     want_text(renamed(play, "main.ty", "x.|f", "h"), different, "asked where both are used")?;
     let mixed = "! `f` at main.ty:5:19 means different things in different instances";
     want_text(renamed(play, "main.ty", "A { fn |f", "h"), mixed, "asked at one of them")?;
+    # Nor do they if one of them is built in, and is declared nowhere.
+    let half = own.replace("g(A()); g(B());", "g(A()); g([1]);").replace("x.f()", "x.clear()").replace("fn f(", "fn clear(");
+    play.put("main.ty", 2, half);
+    let clear = "! `clear` means different things in different instances";
+    want_text(renamed(play, "main.ty", "x.|clear", "h"), clear, "asked where one is built in")?;
+    play.put("main.ty", 3, half.replace("g(A()); g([1]);", "g([1]); g(A());"));
+    want_text(renamed(play, "main.ty", "x.|clear", "h"), clear, "with the other one first")?;
+    play.put("main.ty", 4, own);
     # That is no matter of the new name. Of one thing alone nothing changes.
     want_text(renamed(play, "main.ty", "x.|f", "f"), different, "the same name where both are used")?;
     want_text(renamed(play, "main.ty", "A { fn |f", "f"), "", "the same name at one of them")?;
