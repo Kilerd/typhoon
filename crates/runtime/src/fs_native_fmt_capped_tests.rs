@@ -1,11 +1,16 @@
 //! What `typhoon_lsp_read_at_most` replies, and that it reads no more than it has to.
 
+use std::cell::Cell;
 use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::rc::Rc;
 
 use super::super::super::{read_capped, typhoon_fmt_read_nofollow, typhoon_lsp_read_at_most};
+use super::super::{HookPoint, clear_hooks, set_hook};
 use super::{Scratch, write_file};
 
 const MIB: usize = 1024 * 1024;
@@ -35,7 +40,7 @@ fn read_all_of(path: &Path) -> String {
 
 /// How many bytes `read_capped` returns of `path`, and where it leaves the file.
 fn read_and_offset(path: &Path, most: usize) -> (usize, usize) {
-    let file = std::fs::File::open(path).expect("the file");
+    let file = File::open(path).expect("the file");
     let fd = file.as_raw_fd();
     let got = read_capped(fd, most).expect("its bytes").len();
     // SAFETY: `fd` is open.
@@ -73,6 +78,55 @@ fn a_file_is_read_up_to_the_limit() {
         }
     }
     assert_eq!(read_and_offset(&file, 0), (0, 0));
+}
+
+/// Lets `path` grow by `step` bytes after each of the first `times` chunks that are read, and
+/// returns how many chunks there were.
+fn grow_while_read(path: &Path, step: usize, times: usize) -> Rc<Cell<usize>> {
+    let (path, chunks) = (path.to_owned(), Rc::new(Cell::new(0)));
+    let count = Rc::clone(&chunks);
+    let grow = move || {
+        count.set(count.get() + 1);
+        if count.get() <= times {
+            let mut file = File::options().append(true).open(&path).expect("the file");
+            file.write_all(&vec![b'b'; step]).expect("some more");
+        }
+    };
+    set_hook(HookPoint::AfterCappedChunk, Box::new(grow));
+    chunks
+}
+
+#[test]
+fn a_file_that_grows_while_it_is_read_is_no_reason_to_read_more() {
+    let dir = Scratch::new("capped-growing");
+    let file = dir.join("a.ty");
+    // It ends within the limit, so there is all of it, whatever its size was at first.
+    write_file(&file, &[b'a'; 100]);
+    let chunks = grow_while_read(&file, 50, 3);
+    let reply = read(&file, 1000);
+    let text = "a".repeat(100) + &"b".repeat(150);
+    assert!(
+        reply.starts_with("OK:") && reply.ends_with(&("\n".to_owned() + &text)),
+        "{reply}"
+    );
+    assert_eq!(chunks.get(), 4);
+    // It has just as many bytes as it may in the end, or one more.
+    for (step, reply) in [(900, "OK:"), (901, "B:")] {
+        write_file(&file, &[b'a'; 100]);
+        grow_while_read(&file, step, 1);
+        assert!(read(&file, 1000).starts_with(reply), "{step}");
+    }
+    // It grows faster than anybody can read.
+    for limit in [0usize, 4095, 4096, 10_000] {
+        write_file(&file, &[b'a'; 4096]);
+        let chunks = grow_while_read(&file, MIB, usize::MAX);
+        let limit_given = libc::c_int::try_from(limit).expect("small");
+        assert_eq!(read(&file, limit_given), "B:", "{limit}");
+        assert_eq!(chunks.get(), limit / 4096 + 1, "{limit}");
+        write_file(&file, &[b'a'; 4096]);
+        assert_eq!(read_and_offset(&file, limit + 1), (limit + 1, limit + 1));
+    }
+    clear_hooks();
 }
 
 #[test]

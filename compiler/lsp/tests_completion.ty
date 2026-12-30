@@ -1,6 +1,7 @@
 # Asking a session what can be written at a cursor, in a self-test.
 
 import lsp.completion.Completion;
+import lsp.completion_tests_support.replaced;
 import lsp.completion_tests_support.split;
 import lsp.json;
 import lsp.json.JsonValue;
@@ -60,6 +61,11 @@ impl Told {
             }
         }
         return False;
+    }
+
+    # `text`, which was asked about, when the client takes `name`.
+    pub fn applied(self, text: str, name: str) -> str {
+        return replaced(text, self.range, name);
     }
 
     # The kind and the detail of one name.

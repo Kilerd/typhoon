@@ -18,6 +18,7 @@ pub(crate) enum HookPoint {
     BeforeRename,
     AfterOpenListDir,
     AfterStatProbe,
+    AfterCappedChunk,
 }
 
 /// Program the deterministic outcome of the very first `fstat` on a
@@ -42,6 +43,7 @@ pub(crate) struct Hooks {
     pub before_rename: Option<Hook>,
     pub after_open_list_dir: Option<Hook>,
     pub after_stat_probe: Option<Hook>,
+    pub after_capped_chunk: Option<Hook>,
     pub candidate_name: Option<Vec<u8>>,
     pub inject_close_error: Option<libc::c_int>,
     pub first_fstat: Option<FirstFstatInjection>,
@@ -68,6 +70,7 @@ pub(crate) fn set_hook(point: HookPoint, hook: Hook) {
             HookPoint::BeforeRename => h.before_rename = Some(hook),
             HookPoint::AfterOpenListDir => h.after_open_list_dir = Some(hook),
             HookPoint::AfterStatProbe => h.after_stat_probe = Some(hook),
+            HookPoint::AfterCappedChunk => h.after_capped_chunk = Some(hook),
         }
     });
 }
@@ -194,6 +197,7 @@ pub(crate) fn fire(which: &'static str) {
             "before_rename" => &mut h.before_rename,
             "after_open_list_dir" => &mut h.after_open_list_dir,
             "after_stat_probe" => &mut h.after_stat_probe,
+            "after_capped_chunk" => &mut h.after_capped_chunk,
             _ => return,
         };
         if let Some(f) = slot.as_mut() {

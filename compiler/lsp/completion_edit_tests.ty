@@ -5,6 +5,7 @@ import std.env;
 
 import diag.types as diag_types;
 import lexer.token.lookup_keyword;
+import lsp.completion_tests_support.split;
 import lsp.tests_completion.Told;
 import lsp.tests_completion.alone;
 import lsp.tests_completion.told_in;
@@ -103,12 +104,100 @@ fn test_applied() {
         for shown in told.names {
             let other = shown.split(":")[0];
             offered += 1;
+            let applied = told.applied(before + half + after, other);
+            check_text(applied, before + other + after, f"with `{other}` in {line}");
             if not is_word and lookup_keyword(other) is None {
-                check_text(f"{errors(before + other + after)}", "0", f"errors with `{other}` in {line}");
+                check_text(f"{errors(applied)}", "0", f"errors with `{other}` in {line}");
             }
         }
     }
     check_true(offered > 1000, "how many there are");
+}
+
+# `text` with `name` for the word that the byte `at` is in, or next to.
+fn with_word(text: str, at: int, name: str) -> str {
+    let raw = text.encode();
+    let (mut start, mut end) = (at, at);
+    while start > 0 and is_name_byte(raw[start - 1]) {
+        start -= 1;
+    }
+    while end < len(raw) and is_name_byte(raw[end]) {
+        end += 1;
+    }
+    return raw[:start].decode_lossy() + name + raw[end:].decode_lossy();
+}
+
+# One of each way to mend a source that is not over yet, and what a client makes of it.
+fn test_table() {
+    let play = alone();
+    let before = "struct S {\n    x: int = 1\n}\nimpl S { fn m(self) {} }\nunion U {\n    One\n    Two(a: int)\n}\ntrait T {}\n";
+    for one in [
+        ("fn f(s: S) { s.█ }", "m"),
+        ("fn f(s: S) { s.y█yy(1); }", "m"),
+        ("fn f(s: S) { s.█yyy = 1; }", "x"),
+        ("fn f(s: S) { if s.x█ { 1; } }", "x"),
+        ("fn f(u: U) { if let U.█ = u { } }", "One"),
+        ("fn f(s: S) {\n    let a = g(s.█)\n    a;\n}", "x"),
+        ("fn f(s: S, u: U) {\n    match u {\n        U.One => s.a█\n        _ => 1,\n    }\n}", "x"),
+        ("fn f(s: S) {\n    if s.█\n    1;\n}", "x"),
+        ("fn f() -> █", "U"),
+        ("impl █", "T"),
+        ("fn f(s: S) {\n    match s.█\n    1;\n}", "x"),
+        ("fn f(u: U) {\n    match u {\n        U.T█\n        _ => {}\n    }\n}", "Two"),
+        ("const N: █", "S"),
+        ("fn f(s: S) { if a { g(1, s.█", "x"),
+        ("fn f(s: S) { let a = if s.█ }", "x"),
+        ("fn f(s: S) { print(f\"é😀 {s.█q}\"", "x"),
+        ("fn f(s: S) { g(\"é😀\", s.█é); }", "x"),
+        ("fn f(s: S) {\r\n    \"😀\"; s.a█b;\r\n}\r\n", "m"),
+        ("fn f(s: S) {\r    \"é\"; s.a█b;\r}", "m"),
+        ("import std.f█oo;", "fs"),
+        ("im█", "import"),
+    ] {
+        let (marked, name) = one;
+        let (text, at) = split(before + marked);
+        let told = told_in(play, before + marked);
+        check_true(told.has(name), f"`{name}` in {repr(marked)}: {told.text()}, {told.said}");
+        for shown in told.names {
+            let other = shown.split(":")[0];
+            check_text(told.applied(text, other), with_word(text, at, other), f"{repr(marked)} with `{other}`");
+        }
+    }
+}
+
+# Wherever the cursor is, whatever is offered takes the place of the word there.
+fn test_anywhere() {
+    let play = alone();
+    let text = sample().replace("\"dot\"", "\"é😀\", LIMIT").replace("\n    let shapes", "\r\n    let shapes");
+    let raw = text.encode();
+    let (mut number, mut offered) = (7, 0);
+    for _ in range(250) {
+        number = (number * 1103515245 + 12345) % 2147483648;
+        let mut at = number // 8 % len(raw);
+        while (raw[at] & 0xC0) == 0x80 {
+            at -= 1;
+        }
+        let told = told_in(play, f"{raw[:at].decode_lossy()}█{raw[at:].decode_lossy()}");
+        for shown in told.names {
+            let other = shown.split(":")[0];
+            offered += 1;
+            check_text(told.applied(text, other), with_word(text, at, other), f"`{other}` at the byte {at}");
+        }
+    }
+    check_true(offered > 1000, "how many there are");
+}
+
+# What a value has that is of another type each time does not depend on how often it is which.
+fn test_types() {
+    let play = alone();
+    let types = "struct A {\n    x: int\n    only: int\n}\nstruct B {\n    x: str\n    other: int\n}\nimpl A { fn both(self) {} }\nimpl B { fn both(self) {} }\n";
+    let body = "fn f(s: S) { const for f in @fields(S) { @field(s, f).█; } }";
+    for place in [0, 500, 1001] {
+        let fields = [f"    f{i}: A" for i in range(1002)];
+        fields[place] = f"    f{place}: B";
+        let told = told_in(play, f"{types}struct S {{\n{'\n'.join(fields)}\n}}\n{body}");
+        check_text(f"{told.text()}, {told.about('x')}", "both x, 5 -", f"what all of them have, with another one at {place}");
+    }
 }
 
 fn narrowed(told: Told, prefix: str) -> str {
@@ -166,8 +255,11 @@ fn test_limits() {
 
 pub fn run() {
     test_limits();
+    test_table();
     if env.get("TYPHOON_GC_STRESS") is None {
         test_applied();
+        test_anywhere();
+        test_types();
         test_narrowed();
     }
 }

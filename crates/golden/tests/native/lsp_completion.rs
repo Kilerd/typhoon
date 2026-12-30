@@ -16,6 +16,8 @@ use crate::run::{Test, tests};
 pub(super) fn tests() -> Vec<Test> {
     tests![
         a_word_is_replaced_as_a_whole,
+        what_is_offered_takes_the_place_of_the_word,
+        the_cursor_may_be_anywhere,
         kinds_are_those_that_a_client_knows,
         the_abilities_of_a_client_are_checked,
         requests_with_errors_are_refused,
@@ -124,6 +126,108 @@ fn a_word_is_replaced_as_a_whole(compiler: &Compiler) {
         let range = item(&answer, "area").at("textEdit.range").clone();
         assert_eq!(Edits::range(&range), "3:18-23", "{mark}");
     }
+    client.stop();
+}
+
+/// The parameters of a request about the byte `at` of `text`, whose lines may end in any way.
+fn place(uri: &str, text: &str, at: usize) -> String {
+    let before = &text[..at];
+    let line = before.matches(['\r', '\n']).count() - before.matches("\r\n").count();
+    let begin = before.rfind(['\r', '\n']).map_or(0, |end| end + 1);
+    let character = before[begin..].encode_utf16().count();
+    format!(
+        r#"{{"textDocument":{{"uri":{}}},"position":{{"line":{line},"character":{character}}}}}"#,
+        quote(uri)
+    )
+}
+
+/// `text` with `name` for the word that the byte `at` is in, or next to.
+fn with_word(text: &str, at: usize, name: &str) -> String {
+    let is_other = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    let before = text[..at].trim_end_matches(|c| !is_other(c));
+    let rest = text[at..].trim_start_matches(|c| !is_other(c));
+    format!("{before}{name}{rest}")
+}
+
+/// Takes everything that is offered at the byte `at` of `text`, one after the other, and returns
+/// how much that is.
+#[track_caller]
+fn take_all(answer: &Json, text: &str, at: usize) -> usize {
+    let items = answer.at("result.items").items();
+    for item in items {
+        let name = item.get("label").str();
+        let edit = item.get("textEdit");
+        let edit = (
+            edit.get("range").clone(),
+            edit.get("newText").str().to_owned(),
+        );
+        let after = applied(text, &[edit]).unwrap_or_else(|why| panic!("`{name}`: {why}"));
+        assert_eq!(after, with_word(text, at, name), "`{name}` at {at}");
+    }
+    items.len()
+}
+
+/// One of each way to go on with a source that is not over yet.
+fn what_is_offered_takes_the_place_of_the_word(compiler: &Compiler) {
+    let files = Files::new(&[("geo.ty", "pub fn area() {}\n")]);
+    let mut client = start(compiler, &files, &["main.ty"]);
+    let doc = files.uri("main.ty");
+    let before = "struct S {\n    x: int = 1\n}\nimpl S { fn m(self) {} }\nunion U {\n    One\n    Two(a: int)\n}\ntrait T {}\n";
+    let cases = [
+        ("fn f(s: S) { s.| }", "m"),
+        ("fn f(s: S) { s.y|yy(1); }", "m"),
+        ("fn f(s: S) { s.|yyy = 1; }", "x"),
+        ("fn f(u: U) { if let U.| = u { } }", "One"),
+        ("fn f(s: S) {\n    let a = g(s.|)\n    a;\n}", "x"),
+        (
+            "fn f(s: S, u: U) {\n    match u {\n        U.One => s.a|\n        _ => 1,\n    }\n}",
+            "x",
+        ),
+        ("fn f(s: S) {\n    if s.|\n    1;\n}", "x"),
+        ("fn f() -> |", "U"),
+        ("impl |", "T"),
+        ("fn f(s: S) {\n    match s.|\n    1;\n}", "x"),
+        (
+            "fn f(u: U) {\n    match u {\n        U.T|\n        _ => {}\n    }\n}",
+            "Two",
+        ),
+        ("const N: |", "S"),
+        ("fn f(s: S) { if a { g(1, s.|", "x"),
+        ("fn f(s: S) { let a = if s.| }", "x"),
+        ("fn f(s: S) { print(f\"é😀 {s.|q}\"", "x"),
+        ("fn f(s: S) { g(\"é😀\", s.|é); }", "x"),
+        ("fn f(s: S) {\r\n    \"😀\"; s.a|b;\r\n}\r\n", "m"),
+        ("fn f(s: S) {\r    \"é\"; s.a|b;\r}", "m"),
+        ("import ge|x;", "geo"),
+        ("import geo.|", "area"),
+    ];
+    for (version, (marked, name)) in (1..).zip(cases) {
+        let marked = before.to_owned() + marked;
+        let text = marked.replace('|', "");
+        client.change(&doc, version, &text);
+        let at = marked.find('|').expect("a mark");
+        let answer = client.ask(COMPLETION, &place(&doc, &text, at));
+        item(&answer, name);
+        take_all(&answer, &text, at);
+    }
+    client.stop();
+}
+
+fn the_cursor_may_be_anywhere(compiler: &Compiler) {
+    let files = Files::new(&[("geo.ty", "pub struct P {\n    x: int\n}\n")]);
+    let mut client = start(compiler, &files, &["main.ty"]);
+    let doc = files.uri("main.ty");
+    let text = "import geo;\r\nconst LIMIT: int = 3;\nfn half(p: geo.P, by: int) -> int {\n                    let e\u{301}t = 1;\n    print(\"é😀\", p.x, f\"😀{p.x} {by}\"); # 😀 by\n                    return p.x // by + LIMIT;\r}\nfn main() { half(geo.P(x=1), 2); }\n";
+    client.open(&doc, 1, text);
+    let mut offered = 0;
+    for (at, _) in text.char_indices() {
+        // Between the two characters of a line end nobody can be.
+        if !(text[..at].ends_with('\r') && text[at..].starts_with('\n')) {
+            let answer = client.ask(COMPLETION, &place(&doc, text, at));
+            offered += take_all(&answer, text, at);
+        }
+    }
+    assert!(offered > 1000, "{offered}");
     client.stop();
 }
 
@@ -340,8 +444,9 @@ fn an_import_leads_to_files(compiler: &Compiler) {
         ("import a.b.|", "S"),
         ("import link.c.|", "c"),
         ("import a.nothing.at.all.|", ""),
-        // That may be what is left out of the directory.
-        ("import nothing.at.all.|", "…"),
+        ("import nothing.at.all.|", ""),
+        // That is left out of the directory, so nobody knows what is there.
+        ("import broken.at.all.|", "…"),
         (
             "import std.js|",
             "env fs http io json net process signal time",

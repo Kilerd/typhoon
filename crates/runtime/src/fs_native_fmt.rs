@@ -423,7 +423,7 @@ fn read_all(fd: libc::c_int) -> Result<Vec<u8>, libc::c_int> {
 }
 
 /// Reads `fd` until EOF, but `most` bytes at most, and asks for no byte more than that:
-/// the file offset stays where the last of them ends.
+/// the file offset stays where the last of them ends. In between a test may change the file.
 pub(super) fn read_capped(fd: libc::c_int, most: usize) -> Result<Vec<u8>, libc::c_int> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
@@ -442,6 +442,7 @@ pub(super) fn read_capped(fd: libc::c_int, most: usize) -> Result<Vec<u8>, libc:
             break;
         }
         buf.extend_from_slice(&tmp[..n as usize]);
+        replace::fire("after_capped_chunk");
     }
     Ok(buf)
 }
