@@ -3,13 +3,11 @@
 
 import std.json.JsonWriter;
 
-import diag.types as diag_types;
-import lexer.mod as lexer;
-import lexer.token.Token;
-import lexer.token.TokenKind;
 import lsp.ledger;
 import lsp.snapshot.Found;
 import lsp.snapshot.Snapshot;
+import lsp.source_text.on_one_line;
+import lsp.source_text.shorten;
 import sema.query.Symbol;
 import sema.query.SymbolKind;
 
@@ -20,98 +18,22 @@ const COMMENT: int = 0x23;
 
 # ---- The declaration ----
 
-# `raw` as text, cut where a character begins if it is too long.
-fn shorten(raw: bytes) -> str {
-    if len(raw) <= MAX_SHOWN {
-        return raw.decode_lossy();
-    }
-    let mut end = MAX_SHOWN;
-    while end > 0 and (raw[end] & 0xC0) == 0x80 {
-        end -= 1;
-    }
-    return raw[:end].decode_lossy() + "…";
-}
-
-fn opens(kind: TokenKind) -> bool {
-    match kind {
-        TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace | TokenKind.Lt => { return True; }
-        _ => { return False; }
-    }
-}
-
-fn closes(kind: TokenKind) -> bool {
-    match kind {
-        TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace | TokenKind.Gt => { return True; }
-        _ => { return False; }
-    }
-}
-
-fn is_comma(kind: TokenKind) -> bool {
-    match kind {
-        TokenKind.Comma => { return True; }
-        _ => { return False; }
-    }
-}
-
-# What is between two tokens when all is on one line. Within a line it stays as it is.
-fn gap_between(raw: bytes, last: Token, next: Token) -> str {
-    let gap = raw[last.span[2]:next.span[1]].decode_lossy();
-    if gap.find("\n") < 0 {
-        return gap;
-    }
-    return if opens(last.kind) or closes(next.kind) { "" } else { " " };
-}
-
-# The declaration `text` on one line and without comments, from the word before the name on,
-# which is `at` bytes into it: what a `fn` or a `struct` is, but not its attributes nor
-# whether it is `pub`.
-fn on_one_line(text: str, at: int) -> str {
-    let raw = text.encode();
-    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
-    let mut first = 0;
-    for i in range(len(tokens)) {
-        if tokens[i].span[1] == at {
-            first = max(0, i - 1);
-        }
-    }
-    let out = bytes();
-    for i in range(first, len(tokens)) {
-        let token = tokens[i];
-        let end = token.span[2];
-        # The last token is the end of the text.
-        if token.span[1] == end {
-            break;
-        }
-        let next = tokens[min(i + 1, len(tokens) - 1)];
-        let gap = gap_between(raw, token, next);
-        # A comma at the end of a line has no place before a bracket.
-        let drops = is_comma(token.kind) and closes(next.kind) and gap == "";
-        if not drops {
-            out.extend(raw[token.span[1]:end]);
-        }
-        if next.span[1] < next.span[2] {
-            out.extend(gap);
-        }
-    }
-    return shorten(out);
-}
-
 # The name from `start` to `end` in `raw`, which is a `ty` there.
 fn read_as(raw: bytes, start: int, end: int, ty: str) -> str {
     # One byte too many is enough to see that this is not all of it.
     let name = raw[start:min(end, start + MAX_SHOWN + 1)].decode_lossy();
-    return shorten(with_type(name, ty).encode());
+    return shorten(with_type(name, ty).encode(), MAX_SHOWN);
 }
 
 # How `symbol` is declared.
 fn declaration(symbol: Symbol, snapshot: Snapshot) -> str {
     let (head, at) = (symbol.head, symbol.at);
     if head is None {
-        return shorten(with_type(symbol.detail, symbol.ty).encode());
+        return shorten(with_type(symbol.detail, symbol.ty).encode(), MAX_SHOWN);
     }
     let raw = snapshot.texts[head[0]].encode();
-    let start = if at is None { 0 } else { at[1] - head[1] };
-    return on_one_line(raw[head[1]:head[2]].decode_lossy(), start);
+    let name: int | None = if at is None { None } else { at[1] };
+    return shorten(on_one_line(raw, head[1], head[2], name), MAX_SHOWN);
 }
 
 fn with_type(name: str, ty: str | None) -> str {

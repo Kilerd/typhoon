@@ -1,0 +1,125 @@
+# What requests and notifications have in their `params`, and which requests this server
+# answers for a client.
+
+import std.json.JsonWriter;
+
+import lsp.json;
+import lsp.json.JsonValue;
+import lsp.positions.Position;
+import lsp.uri as uris;
+
+# What depends on the client. `supports` and `write_capabilities` go by the same.
+pub struct Features {
+    # As in `Options`.
+    with_contents: bool
+}
+
+impl Features {
+    # Whether this server answers requests of `method`, and has told this client so.
+    pub fn supports(self, method: str) -> bool {
+        match method {
+            "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
+            "textDocument/hover" | "textDocument/definition" => { return True; }
+            "workspace/textDocumentContent" => { return self.with_contents; }
+            _ => { return False; }
+        }
+    }
+
+    # What this server can do, as `initialize` answers. The standard library is only for a client
+    # that can ask for its text.
+    pub fn write_capabilities(self, w: JsonWriter) {
+        w.key("capabilities");
+        w.begin_object();
+        w.field_str("positionEncoding", "utf-16");
+        w.key("textDocumentSync");
+        w.begin_object();
+        w.field_bool("openClose", True);
+        # The whole text every time: a change can then never be applied in the wrong place.
+        w.field_int("change", 1);
+        w.key("save");
+        w.begin_object();
+        w.field_bool("includeText", False);
+        w.end_object();
+        w.end_object();
+        w.field_bool("documentFormattingProvider", True);
+        w.field_bool("hoverProvider", True);
+        w.field_bool("definitionProvider", True);
+        if self.with_contents {
+            w.key("workspace");
+            w.begin_object();
+            w.key("textDocumentContent");
+            w.begin_object();
+            w.key("schemes");
+            w.begin_array();
+            w.str(uris.STD_SCHEME);
+            w.end_array();
+            w.end_object();
+            w.end_object();
+        }
+        w.end_object();
+    }
+}
+
+# The version of the document that `named` is about. Without one there is `None`, and
+# `null` is as good as that.
+pub fn version_in(named: JsonValue) -> Result<int | None, str> {
+    let version = named.field("version");
+    if version is None {
+        return Ok(None);
+    }
+    match version {
+        JsonValue.Null => { return Ok(None); }
+        _ => {}
+    }
+    let number = version.as_int();
+    return if number is None { Err("its version is not an integer") } else { Ok(number) };
+}
+
+fn needs_params(method: str) -> bool {
+    match method {
+        "initialize" | "textDocument/formatting" => { return True; }
+        "textDocument/hover" | "textDocument/definition" | "workspace/textDocumentContent" => {
+            return True;
+        }
+        _ => { return False; }
+    }
+}
+
+# A line, or a place in one.
+fn coordinate(position: JsonValue, name: str) -> Result<int, str> {
+    let written = position.field(name);
+    if written is None {
+        return Err(f"there is no `position.{name}`");
+    }
+    let number = written.as_int();
+    if number is None {
+        return Err(f"`position.{name}` is not an integer");
+    }
+    return if number < 0 { Err(f"`position.{name}` is negative") } else { Ok(number) };
+}
+
+# The document and the position that a question is about.
+pub fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
+    let uri = json.text_of(params.at(["textDocument", "uri"]));
+    if uri is None {
+        return Err("`textDocument.uri` is not a string");
+    }
+    let position = params.field("position");
+    if position is None {
+        return Err("there is no `position`");
+    }
+    let line = coordinate(position, "line")?;
+    return Ok((uri, Position(line=line, character=coordinate(position, "character")?)));
+}
+
+# Whether `params` can be those of `method`. It is asked before anything is done, so that a
+# request with an error in it changes nothing.
+pub fn takes(method: str, params: JsonValue) -> bool {
+    match params {
+        JsonValue.Object(_) => { return True; }
+        # As good as none, which is right for `shutdown` alone. So is an empty list.
+        JsonValue.Null => { return not needs_params(method); }
+        JsonValue.Array(items) => { return not needs_params(method) and (method != "shutdown" or len(items) == 0); }
+        _ => { return not needs_params(method) and method != "shutdown"; }
+    }
+}

@@ -7,6 +7,7 @@
 import ast.types.Path;
 import diag.source_map.SourceMap;
 import lexer.cursor;
+import sema.query_hunt.place;
 
 pub enum SymbolKind {
     Local
@@ -153,11 +154,6 @@ fn no_tables() -> Tables {
         scopes={},
         binders=[],
     );
-}
-
-# Where `span` begins, as one number. Two names never begin at the same place.
-fn place(span: tuple<int, int, int>) -> int {
-    return (span[0] << 40) + span[1];
 }
 
 pub struct QueryIndex {

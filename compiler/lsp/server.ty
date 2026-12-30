@@ -1,7 +1,6 @@
 # The language server: one thread that reads a message, answers it, and checks what has
 # changed whenever nothing else comes in.
 
-import std.json.JsonWriter;
 import std.time;
 
 import lsp.definition;
@@ -13,11 +12,12 @@ import lsp.json;
 import lsp.json.JsonValue;
 import lsp.ledger;
 import lsp.options;
-import lsp.positions.Position;
 import lsp.project.Project;
 import lsp.protocol;
 import lsp.protocol.Message;
 import lsp.protocol.RequestId;
+import lsp.requests;
+import lsp.requests.Features;
 import lsp.session.Session;
 import lsp.transport;
 import lsp.transport.Frame;
@@ -39,8 +39,8 @@ struct Server {
     # Set once the process is to end.
     exit_code: int | None
     debug: bool
+    features: Features
     # As in `Options`.
-    with_contents: bool
     with_markdown: bool
     session: Session
     # What has been noted already: the same note comes with every check.
@@ -62,7 +62,7 @@ impl Server {
             state=State.Created,
             exit_code=None,
             debug=transport.wants_debug(),
-            with_contents=False,
+            features=Features(with_contents=False),
             with_markdown=False,
             session=no_session(),
             noted=noted,
@@ -174,11 +174,11 @@ impl Server {
             return;
         }
         # Before a look at `params`: what cannot be done here has no wrong ones.
-        if not self.supports(method) {
+        if not self.features.supports(method) {
             self.send(protocol.error_message(id, protocol.METHOD_NOT_FOUND, "this method is not supported"));
             return;
         }
-        if not takes(method, params) {
+        if not requests.takes(method, params) {
             self.send(protocol.error_message(id, protocol.INVALID_PARAMS, f"these are no `params` of `{method}`"));
             return;
         }
@@ -189,16 +189,6 @@ impl Server {
             "textDocument/hover" | "textDocument/definition" => { self.answer(id, method, params); }
             "workspace/textDocumentContent" => { self.std_text(id, params); }
             _ => {}
-        }
-    }
-
-    # Whether this server answers requests of `method`, and has told this client so.
-    fn supports(self, method: str) -> bool {
-        match method {
-            "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
-            "textDocument/hover" | "textDocument/definition" => { return True; }
-            "workspace/textDocumentContent" => { return self.with_contents; }
-            _ => { return False; }
         }
     }
 
@@ -232,14 +222,14 @@ impl Server {
             return;
         }
         self.state = State.Running;
-        self.with_contents = given.with_contents;
+        self.features = Features(with_contents=given.with_contents);
         self.with_markdown = given.with_markdown;
         self.session = Session.new(given.folders, given.project, given.with_related, given.with_version);
         self.session.notes = given.notes;
         self.session.files_changed(time.monotonic_ns());
         let w = protocol.begin_result(id);
         w.begin_object();
-        write_capabilities(w, given.with_contents);
+        self.features.write_capabilities(w);
         w.key("serverInfo");
         w.begin_object();
         w.field_str("name", "typhoon");
@@ -295,7 +285,7 @@ impl Server {
             transport.log(f"ignored: {uris.shown(uri)}: there is no text");
             return;
         }
-        let version = version_in(named);
+        let version = requests.version_in(named);
         if version is Err {
             transport.log(f"ignored: {uris.shown(uri)}: {version}");
             return;
@@ -349,7 +339,7 @@ impl Server {
 
     # Answers a question about the name at a place, `method`.
     fn answer(self, id: RequestId, method: str, params: JsonValue) {
-        let place = place_in(params);
+        let place = requests.place_in(params);
         if place is Err {
             self.refuse(id, place);
             return;
@@ -365,7 +355,7 @@ impl Server {
         if method == "textDocument/hover" {
             hover.write(w, self.session.find(document, position, now), self.with_markdown);
         } else {
-            let location = self.session.definition(document, position, self.with_contents, now);
+            let location = self.session.definition(document, position, self.features.with_contents, now);
             definition.write(w, location);
         }
         self.send(protocol.finish(w));
@@ -423,104 +413,6 @@ impl Server {
         self.check(next);
         return True;
     }
-}
-
-# The version of the document that `named` is about. Without one there is `None`, and
-# `null` is as good as that.
-fn version_in(named: JsonValue) -> Result<int | None, str> {
-    let version = named.field("version");
-    if version is None {
-        return Ok(None);
-    }
-    match version {
-        JsonValue.Null => { return Ok(None); }
-        _ => {}
-    }
-    let number = version.as_int();
-    return if number is None { Err("its version is not an integer") } else { Ok(number) };
-}
-
-fn needs_params(method: str) -> bool {
-    match method {
-        "initialize" | "textDocument/formatting" => { return True; }
-        "textDocument/hover" | "textDocument/definition" | "workspace/textDocumentContent" => {
-            return True;
-        }
-        _ => { return False; }
-    }
-}
-
-# A line, or a place in one.
-fn coordinate(position: JsonValue, name: str) -> Result<int, str> {
-    let written = position.field(name);
-    if written is None {
-        return Err(f"there is no `position.{name}`");
-    }
-    let number = written.as_int();
-    if number is None {
-        return Err(f"`position.{name}` is not an integer");
-    }
-    return if number < 0 { Err(f"`position.{name}` is negative") } else { Ok(number) };
-}
-
-# The document and the position that a question is about.
-fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
-    let uri = json.text_of(params.at(["textDocument", "uri"]));
-    if uri is None {
-        return Err("`textDocument.uri` is not a string");
-    }
-    let position = params.field("position");
-    if position is None {
-        return Err("there is no `position`");
-    }
-    let line = coordinate(position, "line")?;
-    return Ok((uri, Position(line=line, character=coordinate(position, "character")?)));
-}
-
-# Whether `params` can be those of `method`. It is asked before anything is done, so that a
-# request with an error in it changes nothing.
-fn takes(method: str, params: JsonValue) -> bool {
-    match params {
-        JsonValue.Object(_) => { return True; }
-        # As good as none, which is right for `shutdown` alone. So is an empty list.
-        JsonValue.Null => { return not needs_params(method); }
-        JsonValue.Array(items) => { return not needs_params(method) and (method != "shutdown" or len(items) == 0); }
-        _ => { return not needs_params(method) and method != "shutdown"; }
-    }
-}
-
-# What this server can do, as `initialize` answers. The standard library is only for a client
-# that can ask for its text, `with_contents`.
-fn write_capabilities(w: JsonWriter, with_contents: bool) {
-    w.key("capabilities");
-    w.begin_object();
-    w.field_str("positionEncoding", "utf-16");
-    w.key("textDocumentSync");
-    w.begin_object();
-    w.field_bool("openClose", True);
-    # The whole text every time: a change can then never be applied in the wrong place.
-    w.field_int("change", 1);
-    w.key("save");
-    w.begin_object();
-    w.field_bool("includeText", False);
-    w.end_object();
-    w.end_object();
-    w.field_bool("documentFormattingProvider", True);
-    w.field_bool("hoverProvider", True);
-    w.field_bool("definitionProvider", True);
-    if with_contents {
-        w.key("workspace");
-        w.begin_object();
-        w.key("textDocumentContent");
-        w.begin_object();
-        w.key("schemes");
-        w.begin_array();
-        w.str(uris.STD_SCHEME);
-        w.end_array();
-        w.end_object();
-        w.end_object();
-    }
-    w.end_object();
 }
 
 # What formats `document`, or `None` when nothing does. A syntax error is no error here:

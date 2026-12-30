@@ -1,0 +1,6 @@
+# Where names are, for whoever compares them.
+
+# Where `span` begins, as one number. Two names never begin at the same place.
+pub fn place(span: tuple<int, int, int>) -> int {
+    return (span[0] << 40) + span[1];
+}
