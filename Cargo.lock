@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "typhoon-golden"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
  "libtest-mimic",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "typhoon-runtime"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
  "libm",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "typhoon-std-sources"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "unicode-ident"
