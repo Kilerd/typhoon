@@ -77,7 +77,8 @@ class Client {
     fs.writeFileSync(path.join(root, "main.ty"), MAIN);
     this.child = spawn(TYPHOON, ["lsp"], { cwd: root, env: { ...process.env, TYPHOON_LSP_LOG: "debug" } });
     this.child.stderr.on("data", (data) => (this.log += data));
-    this.exit = new Promise((resolve) => this.child.once("exit", (code, signal) => resolve(code ?? signal)));
+    // `close` and not `exit`: only then has the last of its log been read.
+    this.end = new Promise((resolve) => this.child.once("close", (code, signal) => resolve(code ?? signal)));
     const { stdout, stdin } = this.child;
     this.connection = createProtocolConnection(new StreamMessageReader(stdout), new StreamMessageWriter(stdin));
     this.connection.onNotification("textDocument/publishDiagnostics", (params) => {
@@ -243,7 +244,7 @@ async function checkCompletion(client) {
 async function checkEnd(client) {
   assert.equal(await client.ask("shutdown"), null);
   await client.connection.sendNotification("exit");
-  assert.equal(await client.exit, 0);
+  assert.equal(await client.end, 0);
   assert.match(client.log, /request textDocument\/rename/, "the log has everything");
   for (const word of SECRETS) assert.ok(!client.log.includes(word), `${word} is in the log`);
 }
