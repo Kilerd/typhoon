@@ -2,7 +2,7 @@
 // the listeners that the library forgets, it tells the user about the start and the end of the server, and its trace
 // is off when the setting says so.
 import * as vscode from "vscode";
-import { LanguageClient, type LanguageClientOptions, type ServerOptions } from "vscode-languageclient/node";
+import { LanguageClient, Trace, type LanguageClientOptions, type ServerOptions } from "vscode-languageclient/node";
 
 // The constructor listens to these because of notebooks, and drops the subscriptions: VS Code would keep every client
 // that there ever was.
@@ -27,10 +27,16 @@ function withSubscriptions<T>(make: () => T): [T, vscode.Disposable[]] {
   }
   try {
     return [make(), made];
+  } catch (error) {
+    for (const subscription of made) subscription.dispose();
+    throw error;
   } finally {
     for (const [name, subscribe] of events) Reflect.set(workspace, name, subscribe);
   }
 }
+
+// What the user wants to have logged of the messages to and from the server.
+const traceSetting = () => vscode.workspace.getConfiguration("typhoon").get<string>("trace.server");
 
 export class Client extends LanguageClient {
   // Set by the extension: whether the server works, as far as the user knows. What fails before or after that is not
@@ -64,9 +70,20 @@ export class Client extends LanguageClient {
     super.error(message, data, showNotification === true && this.isAtWork());
   }
 
-  // With the log level "Trace" the library writes down the messages even when the setting is "off".
+  // With the log level "Trace" the library writes down the messages even when the setting is "off". And it may still
+  // have the last setting in mind, so `data`, which has the text of files in it, comes with "verbose" only.
   override trace(message: string, data?: unknown): void {
-    const setting = vscode.workspace.getConfiguration("typhoon").get("trace.server");
-    if (setting === "messages" || setting === "verbose") super.trace(message, data);
+    const setting = traceSetting();
+    if (setting === "verbose") super.trace(message, data);
+    else if (setting === "messages") super.trace(message);
+  }
+
+  // The library reads the setting and the log level before the server has answered, and listens to changes only after
+  // that. What has changed in between is made up for here. It goes by the log level that it has kept when a setting
+  // changes later.
+  async catchUpWithTrace(): Promise<void> {
+    const { logLevel } = this.outputChannel;
+    Reflect.set(this, "_traceLogLevel", logLevel);
+    await this.setTrace(logLevel === vscode.LogLevel.Trace ? Trace.fromString(traceSetting() ?? "off") : Trace.Off);
   }
 }

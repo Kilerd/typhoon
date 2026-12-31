@@ -60,7 +60,9 @@ export class Editor {
   choice = undefined; // the button that the user takes
   log = []; // the lines of the output channel, as [level, text]
   shown = []; // how the output channel was brought up, each time
-  made = new Map(); // what the last call of each `register…` and `create…` was given
+  made = new Map(); // what each call of a `register…` or `create…` was given, by its name
+  version = KNOWN.version;
+  broken = undefined; // the event that nobody can listen to
 
   constructor(settings, documents = []) {
     this.settings = settings;
@@ -69,6 +71,7 @@ export class Editor {
     const names = new Map(Object.entries({ ...KNOWN, ...this.spaces() }));
     // Whatever else the library asks for is a class: it derives some of its own from these.
     const get = (target, name) => {
+      if (name === "version") return this.version;
       if (!names.has(name) && typeof name === "string") names.set(name, class {});
       return names.get(name);
     };
@@ -92,6 +95,7 @@ export class Editor {
     const emitter = new EventEmitter();
     this.events.set(name, emitter);
     return (...args) => {
+      if (this.broken === name) throw new Error(`nobody can listen to ${name}`);
       const subscription = emitter.event(...args);
       subscription.dispose = this.note(name, subscription.dispose);
       return subscription;
@@ -104,7 +108,7 @@ export class Editor {
       if (/^on[A-Z]/.test(name)) return this.event(`${prefix}.${name}`);
       if (!/^(register|create)[A-Z]/.test(name)) return undefined;
       return (...args) => {
-        this.made.set(`${prefix}.${name}`, args);
+        this.calls(`${prefix}.${name}`).push(args);
         return { set: () => undefined, dispose: this.note(`${prefix}.${name}`) };
       };
     };
@@ -113,6 +117,11 @@ export class Editor {
       return target[name];
     };
     return new Proxy(own, { get });
+  }
+
+  calls(name) {
+    if (!this.made.has(name)) this.made.set(name, []);
+    return this.made.get(name);
   }
 
   makeChannel() {

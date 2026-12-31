@@ -25,7 +25,7 @@ highlighting, and everything that the language server in the compiler has to off
 |---|---|---|
 | `typhoon.server.path` | `typhoon` | The compiler: a name to look for in `PATH`, or a path, which is relative to the first folder of the workspace. It has to be `typhoon` itself or a script that ends with `exec typhoon "$@"`, as the extension stops the process that it started and no child of it. |
 | `typhoon.entries` | `[]` | The entry files of your programs, such as `["main.ty"]`, relative to a folder of the workspace. |
-| `typhoon.trace.server` | `off` | What is logged of the messages between VS Code and the server, in the output channel "Typhoon" once its log level is "Trace": nothing, their names (`messages`), or all of them (`verbose`). |
+| `typhoon.trace.server` | `off` | What is logged of the messages between VS Code and the server, in the output channel "Typhoon" once its log level is "Trace": nothing, their names and why a request failed (`messages`), or all of them (`verbose`). |
 
 List every program of the window in `typhoon.entries`. A file that no entry loads is checked on its own, without the
 methods that other modules give to a type; and references and renames only look at the programs in the list and at the

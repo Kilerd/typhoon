@@ -1,6 +1,7 @@
 // The extension with the real `vscode-languageclient`, in an editor that keeps the books: what a server leaves behind,
 // what the user is told, and what the log gets. The servers are those of test/host/fake-server.mjs.
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -50,15 +51,25 @@ class World {
   write(name, text = "") {
     fs.writeFileSync(path.join(this.place, name), text);
   }
-  // The lines of the servers, as [what, pid].
+  // The lines of the servers, as [what, pid, more].
   events() {
     const file = path.join(this.place, "fake");
     const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").slice(0, -1) : [];
     return lines.map((line) => line.split(" "));
   }
+  // What happened to one of them, in order.
+  story(pid) {
+    const own = this.events().filter(([, number]) => Number(number) === pid);
+    return own.map(([what, , more]) => (more === "unheard" ? `${what} ${more}` : what));
+  }
   // Waits for the next server, after the first `known` lines, to be asked what it can do.
   asked(known = 0) {
     return eventually("the first question", () => this.events().slice(known).some(([what]) => what === "entries"));
+  }
+  // The first server, once it has been asked.
+  async started() {
+    await this.asked();
+    return { pid: Number(this.events()[0][1]) };
   }
   ready() {
     const { settings } = this.editor;
@@ -80,9 +91,19 @@ class World {
   }
   // The user points at something.
   hover() {
-    const [, provider] = this.editor.made.get("languages.registerHoverProvider");
+    const [, provider] = this.editor.calls("languages.registerHoverProvider").at(-1);
     const { token } = new this.editor.vscode.CancellationTokenSource();
     return provider.provideHover(this.document, { line: 0, character: 0 }, token);
+  }
+  // Calls `see` with every state that a client of the library gets into from now on.
+  watchStates(see) {
+    const { prototype } = Object.getPrototypeOf(this.library.LanguageClient);
+    const { get, set } = Object.getOwnPropertyDescriptor(prototype, "$state");
+    const noting = function (value) {
+      set.call(this, value);
+      see(value);
+    };
+    Object.defineProperty(prototype, "$state", { configurable: true, get, set: noting });
   }
   async close() {
     assert.deepEqual(this.replaceable(), this.replaced);
@@ -93,6 +114,10 @@ class World {
     assert.deepEqual(this.editor.books(), []);
   }
 }
+
+// What there is without any server.
+const BASE = ["commands.registerCommand 1", "window.createOutputChannel 1"];
+BASE.push("workspace.onDidChangeConfiguration 1", "workspace.onDidChangeWorkspaceFolders 1");
 
 describe("what a server leaves behind", () => {
   it("nothing, whether it worked, was refused, or did not exist", async () => {
@@ -119,10 +144,40 @@ describe("what a server leaves behind", () => {
     await world.close();
   });
 
+  it("everything while it may still be there", async (test) => {
+    const world = new World("deaf");
+    await world.ready();
+    const books = world.editor.books();
+    const kill = test.mock.method(ChildProcess.prototype, "kill", () => true); // as if the system took its time
+    await assert.rejects(world.use(""), /the previous server is still running/);
+    assert.ok(kill.mock.callCount() > 0);
+    const left = world.editor.books();
+    for (const name of ["window.onDidChangeVisibleTextEditors 1", "workspace.onDidCloseTextDocument 1"]) {
+      assert.ok(left.includes(name), `${name} in ${left.join(", ")}`);
+    }
+    kill.mock.restore();
+    await world.use("");
+    assert.deepEqual(world.editor.books(), books);
+    assert.equal(world.editor.messages.length, 1);
+    await world.close();
+  });
+});
+
+describe("what a server leaves behind that has not started", () => {
   it("nothing when its answer comes after it was told to go", async () => {
     const world = new World("late");
-    await world.asked();
-    await world.use("");
+    fs.rmSync(path.join(world.place, "release")); // it stays after its answer
+    const { pid } = await world.started();
+    const states = [];
+    world.watchStates((state) => states.push(state));
+    const next = world.use("");
+    await eventually("its answer", () => world.story(pid).includes("replied unheard"));
+    await sleep(200); // whatever comes of it
+    assert.ok(!states.includes("running"), states.join());
+    world.write("release");
+    await next;
+    assert.deepEqual(world.story(pid), ["start", "entries", "eof", "replied unheard", "exit"]);
+    assert.equal(world.editor.calls("languages.registerHoverProvider").length, 1, "for the next one only");
     const books = world.editor.books();
     await world.use("");
     assert.deepEqual(world.editor.books(), books);
@@ -135,16 +190,9 @@ describe("what a server leaves behind", () => {
     await world.ready();
     const books = world.editor.books();
     // The client says that it runs, and has not registered anything yet.
-    const { prototype } = Object.getPrototypeOf(world.library.LanguageClient);
-    const { get, set } = Object.getOwnPropertyDescriptor(prototype, "$state");
     let count = 0;
-    Object.defineProperty(prototype, "$state", {
-      configurable: true,
-      get,
-      set(value) {
-        set.call(this, value);
-        if (value === "running" && count++ < 3) void world.editor.commands.get("typhoon.restartServer")();
-      },
+    world.watchStates((state) => {
+      if (state === "running" && count++ < 3) void world.editor.commands.get("typhoon.restartServer")();
     });
     void world.use("").catch(() => undefined);
     await eventually("three of them", () => count > 3);
@@ -160,22 +208,67 @@ describe("what a server leaves behind", () => {
     for (let i = 0; i < 2; i++) await assert.rejects(world.use("", `nothing${i}\0`), { code: "ERR_INVALID_ARG_VALUE" });
     await world.close();
   });
+
+  it("nothing when there is no client for it", async () => {
+    const world = new World("");
+    await world.ready();
+    const books = world.editor.books();
+    const broken = { broken: "workspace.onDidCloseTextDocument" }; // the last one that the library subscribes to
+    for (const change of [broken, { version: "1.0.0" }, broken, { version: "1.0.0" }]) {
+      const { version } = world.editor;
+      Object.assign(world.editor, change);
+      await assert.rejects(world.use(""), /nobody can listen|requires VS Code version/);
+      assert.deepEqual(world.editor.books(), BASE);
+      Object.assign(world.editor, { broken: undefined, version });
+    }
+    assert.equal(world.editor.messages.length, 4);
+    await world.use("");
+    assert.deepEqual(world.editor.books(), books);
+    await world.close();
+  });
 });
 
-describe("what the user is told", () => {
-  // How the server fails, the message, and its button.
-  const failures = {
-    "does not exist": ["", /^No Typhoon language server: .*ENOENT/, "Open Settings"],
-    "refuses to work": ["refuse", /^No Typhoon language server: not today/, "Open Settings"],
-    "does not speak the protocol": ["noise", /^No Typhoon language server: /, "Open Settings"],
-    "closes its output": ["hang", /"Typhoon: Restart Language Server"/, "Go to Output"],
-    "crashes": ["crash", /"Typhoon: Restart Language Server"/, "Go to Output"],
-    "crashes while a child of it lives on": ["heir", /"Typhoon: Restart Language Server"/, "Go to Output"],
-    "sends something that is no message": ["broken", /"Typhoon: Restart Language Server"/, "Go to Output"],
-    "stops reading": ["sated", /"Typhoon: Restart Language Server"/, "Go to Output"],
-  };
-  for (const [name, [mode, text, button]] of Object.entries(failures)) {
-    it(`once, when the server ${name}`, async () => {
+describe("a server whose messages cannot be read", () => {
+  for (const mode of ["bad", "bad+good", "good+bad"]) {
+    it(`is not listened to any more, even when it answers after that: ${mode}`, async () => {
+      const world = new World(mode);
+      fs.rmSync(path.join(world.place, "release")); // it stays
+      const states = [];
+      world.watchStates((state) => states.push(state));
+      await assert.rejects(world.ready(), /JSON/);
+      const { pid } = await world.started();
+      if (mode === "bad") {
+        world.write("bad");
+        await eventually("its answer", () => world.story(pid).includes("replied unheard"));
+      }
+      await sleep(200); // whatever comes of it
+      assert.ok(!states.includes("running"), states.join());
+      assert.deepEqual(world.editor.calls("languages.registerHoverProvider"), []);
+      assert.ok(!world.story(pid).includes("open"), "it was not given the open document");
+      assert.ok(!world.story(pid).includes("exit"), "nothing else has ended it");
+      assert.equal(world.editor.messages.length, 1);
+      assert.match(world.editor.messages[0][0], /^No Typhoon language server: .*JSON/);
+      world.write("release");
+      await world.use("");
+      await world.close();
+    });
+  }
+});
+
+// How a server can fail, the message, and its button.
+const FAILURES = {
+  "does not exist": ["", /^No Typhoon language server: .*ENOENT/, "Open Settings"],
+  "refuses to work": ["refuse", /^No Typhoon language server: not today/, "Open Settings"],
+  "does not speak the protocol": ["noise", /^No Typhoon language server: /, "Open Settings"],
+  "closes its output": ["hang", /"Typhoon: Restart Language Server"/, "Go to Output"],
+  "crashes": ["crash", /"Typhoon: Restart Language Server"/, "Go to Output"],
+  "crashes while a child of it lives on": ["heir", /"Typhoon: Restart Language Server"/, "Go to Output"],
+  "sends something that is no message": ["broken", /"Typhoon: Restart Language Server"/, "Go to Output"],
+  "stops reading": ["sated", /"Typhoon: Restart Language Server"/, "Go to Output"],
+};
+describe("what the user is told, once, when the server", () => {
+  for (const [name, [mode, text, button]] of Object.entries(FAILURES)) {
+    it(name, async () => {
       const world = new World("");
       await world.ready();
       const isUp = button === "Go to Output";
@@ -201,7 +294,9 @@ describe("what the user is told", () => {
       assert.equal(world.editor.messages.length, 1, "nothing about the end that the extension brought about");
     });
   }
+});
 
+describe("what the user is told", () => {
   it("once, when the server crashes while the user types", async () => {
     const world = new World("");
     await world.ready();
@@ -277,6 +372,42 @@ describe("the trace", () => {
 
   it("has everything, sources included, when the setting is `verbose`", async () => {
     assert.ok((await lines("verbose")).join("\n").includes(SECRET));
+  });
+
+  // The lines after a change that comes while the server has not answered yet, which the library does not listen to.
+  async function changed([level, setting], [nextLevel, nextSetting]) {
+    const world = new World("held");
+    const { channel, vscode } = world.editor;
+    channel.logLevel = vscode.LogLevel[level];
+    world.editor.settings["trace.server"] = setting;
+    await world.asked();
+    const known = world.editor.log.length;
+    channel.logLevel = vscode.LogLevel[nextLevel];
+    world.editor.change({ "trace.server": nextSetting });
+    world.write("held");
+    await world.ready();
+    world.type();
+    await sleep(20); // it is sent a moment later
+    world.editor.change({}); // of some other extension
+    world.type();
+    await world.close();
+    const later = world.editor.log.slice(known).filter(([level]) => level === "trace");
+    return later.map(([, text]) => text).join("\n");
+  }
+
+  it("follows the setting while the server starts", async () => {
+    const names = await changed(["Trace", "verbose"], ["Trace", "messages"]);
+    assert.match(names, /Sending notification 'textDocument\/didOpen'/);
+    assert.doesNotMatch(names, new RegExp(`${SECRET}|Params`));
+    const all = await changed(["Trace", "messages"], ["Trace", "verbose"]);
+    assert.equal(all.match(/'textDocument\/didChange'\.\nParams/g)?.length, 2);
+    assert.equal(await changed(["Trace", "verbose"], ["Trace", "off"]), "");
+  });
+
+  it("follows the log level while the server starts", async () => {
+    const names = await changed(["Info", "messages"], ["Trace", "messages"]);
+    assert.equal(names.match(/'textDocument\/didChange'/g)?.length, 2);
+    assert.doesNotMatch(await changed(["Trace", "messages"], ["Info", "messages"]), /'textDocument\/didChange'/);
   });
 });
 

@@ -14,8 +14,8 @@ const FAKE = path.join(root, "it's fake.mjs");
 fs.copyFileSync(fileURLToPath(new URL("fake.mjs", import.meta.url)), FAKE);
 after(() => fs.rmSync(root, { recursive: true }));
 
-async function eventually(what, check) {
-  for (const start = performance.now(); performance.now() - start < 10_000; ) {
+async function eventually(what, check, limit = 10_000) {
+  for (const start = performance.now(); performance.now() - start < limit; ) {
     if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
@@ -141,8 +141,9 @@ it("one that ends while a child of it keeps its output open", async () => {
   await world.ready();
   const { pid } = world.server.state;
   process.kill(pid, "SIGUSR2");
-  await eventually("the end of the process", () => !world.server.state.isUsable);
-  assert.equal(LanguageClient.all.at(-1).state, "running", "the client knows nothing of it");
+  // The child keeps it open for two seconds.
+  await eventually("the end of the process", () => !world.server.state.isUsable, 1000);
+  await eventually("the client to know of it", () => LanguageClient.all.at(-1).state === "stopped", 1000);
   assert.match(world.editor.messages[0][0], /Typhoon: Restart Language Server/);
   await assert.rejects(world.ready(), /the server has stopped/);
   await world.restart();
@@ -161,4 +162,27 @@ it("a path with which no process can even be asked for", async () => {
   assert.equal(await world.ready(), 3);
   await world.close();
   assert.equal(headToTail(world.read()).length, 2);
+});
+
+it("one that is told to go is not at work any more, before it has gone", async () => {
+  const world = open("");
+  await world.ready();
+  const client = LanguageClient.all.at(-1);
+  assert.equal(client.isAtWork(), true);
+  const next = world.restart();
+  await eventually("the goodbye", () => client.state === "stopping");
+  assert.equal(client.isAtWork(), false);
+  await next;
+  await world.close();
+});
+
+it("one that is cut off is not heard any more, not even with what it has said before", async () => {
+  const world = open("");
+  await world.ready();
+  const { messageStrategy } = LanguageClient.all.at(-1).options.connectionOptions;
+  const heard = [];
+  messageStrategy.handleMessage("before", (message) => heard.push(message));
+  await world.close();
+  messageStrategy.handleMessage("after", (message) => heard.push(message));
+  assert.deepEqual(heard, ["before"]);
 });

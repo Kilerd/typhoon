@@ -64,7 +64,7 @@
           "enum": ["off", "messages", "verbose"],
           "default": "off",
           "scope": "window",
-          "description": "What is logged of the messages between VS Code and the language server, in the output channel \"Typhoon\" once its log level is \"Trace\": nothing, their names, or all of them. \"verbose\" writes the text of your files to the log as well."
+          "description": "What is logged of the messages between VS Code and the language server, in the output channel \"Typhoon\" once its log level is \"Trace\": nothing, their names and why a request failed, or all of them. \"verbose\" writes the text of your files to the log as well. What the server itself writes to the log (its stderr) is always there, and never has that text in it."
         }
       }
     }
