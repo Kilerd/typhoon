@@ -1,0 +1,54 @@
+# SYNTAX TEST "source.typhoon" "compile time, reflection, patterns"
+
+ const if @union_tag(T) == 1 { } else const if x { } else { }
+#^^^^^ ^^                             ^^^^^ ^^ keyword.control.compile-time.typhoon - storage.type.typhoon keyword.control.typhoon
+#         ^^^^^^^^^^ support.function.reflection.typhoon
+#                                ^^^^                ^^^^ keyword.control.typhoon - keyword.control.compile-time.typhoon
+ const for f in @fields(T) { @field(x, f) = @type_name(T); }
+#^^^^^ ^^^ keyword.control.compile-time.typhoon - storage.type.typhoon keyword.control.typhoon
+#            ^^ keyword.control.typhoon - keyword.control.compile-time.typhoon
+#               ^^^^^^^      ^^^^^^         ^^^^^^^^^^ support.function.reflection.typhoon
+ const for f in @tuple_fields(T) { } const for v in @variants(T) { }
+#               ^^^^^^^^^^^^^                       ^^^^^^^^^ support.function.reflection.typhoon
+ const for f in @variant_fields(v) { } const for m in @members(T) { @compile_error("no"); }
+#               ^^^^^^^^^^^^^^^                       ^^^^^^^^      ^^^^^^^^^^^^^^ support.function.reflection.typhoon
+ const match x as v(p) { } @unknown(T); @fieldset(T); @derived(T);
+#^^^^^ ^^^^^ keyword.control.compile-time.typhoon - storage.type.typhoon keyword.control.typhoon
+#              ^^ keyword.control.import.typhoon
+#                          ^^^^^^^^     ^^^^^^^^^     ^^^^^^^^ - support.function.reflection.typhoon entity.name.function.decorator.typhoon
+
+# `build` is a keyword only after `const`, and not when that declares a constant of this name.
+ let a: T = const build T for f { };
+#           ^^^^^ ^^^^^ keyword.control.compile-time.typhoon - storage.type.typhoon
+#                         ^^^ keyword.control.typhoon - keyword.control.compile-time.typhoon
+ let a: T = const build v {};
+#           ^^^^^ ^^^^^ keyword.control.compile-time.typhoon - storage.type.typhoon
+ const build: int = 1; const build = 1; const  build  : int = 1;
+#^^^^^                 ^^^^^            ^^^^^ storage.type.typhoon - keyword.control.compile-time.typhoon
+#      ^^^^^                 ^^^^^             ^^^^^ - keyword.control.compile-time.typhoon storage.type.typhoon
+#             ^^^ support.type.typhoon
+ let build = build(x); const builder: int = 1;
+#    ^^^^^   ^^^^^           ^^^^^^^ - keyword.control.compile-time.typhoon storage.type.typhoon
+#                      ^^^^^ storage.type.typhoon - keyword.control.compile-time.typhoon
+
+ if let Ok(n) = int.parse(x) { } while let Token.Int(n) = next() { }
+#^^                              ^^^^^ keyword.control.typhoon - keyword.control.compile-time.typhoon
+#   ^^^                                ^^^ storage.type.typhoon
+#       ^^ support.function.result.typhoon
+#                                          ^^^^^ ^^^ entity.name.type.typhoon
+ let a = match token {
+#        ^^^^^ keyword.control.typhoon - keyword.control.compile-time.typhoon
+     Token.Int(n) if n < 0 and n in xs => f"-{n}",
+#    ^^^^^ ^^^ entity.name.type.typhoon
+#                 ^^             ^^ keyword.control.typhoon
+#                          ^^^ keyword.operator.word.typhoon
+#                                         ^^^^^^^ string.interpolated.typhoon
+#                                                ^ - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+     Token.Name(_) | Ok(None) => { "name" }
+#    ^^^^^ ^^^^ entity.name.type.typhoon
+#                    ^^ support.function.result.typhoon
+#                       ^^^^ constant.language.typhoon
+#                                  ^^^^^^ string.quoted.double.typhoon
+     _ => 0x1F,
+#         ^^^^ constant.numeric.hex.typhoon
+ };

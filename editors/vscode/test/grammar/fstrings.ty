@@ -1,0 +1,114 @@
+# SYNTAX TEST "source.typhoon" "f-strings: braces, nested brackets, format specifications, quotes"
+
+ let a = f"{name}: {1 + n}";
+#        ^ string.interpolated.typhoon storage.type.string.typhoon
+#         ^ string.interpolated.typhoon punctuation.definition.string.begin.typhoon
+#          ^ string.interpolated.typhoon meta.interpolation.typhoon punctuation.section.interpolation.begin.typhoon
+#           ^^^^ string.interpolated.typhoon meta.interpolation.typhoon meta.embedded.expression.typhoon
+#               ^ meta.interpolation.typhoon punctuation.section.interpolation.end.typhoon
+#                ^^ string.interpolated.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon constant.other.format-spec.typhoon
+#                   ^ meta.embedded.expression.typhoon constant.numeric.integer.typhoon
+#                         ^ string.interpolated.typhoon punctuation.definition.string.end.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#                          ^ - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+ let a = f'{if x { Some.Value } else { None }} {len(x) in xs}';
+#        ^^ string.interpolated.typhoon
+#           ^^ meta.embedded.expression.typhoon keyword.control.typhoon
+#                  ^^^^ ^^^^^ meta.embedded.expression.typhoon entity.name.type.typhoon
+#                               ^^^^ keyword.control.typhoon
+#                                      ^^^^ meta.embedded.expression.typhoon constant.language.typhoon
+#                                            ^ meta.interpolation.typhoon punctuation.section.interpolation.end.typhoon
+#                                             ^ string.interpolated.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#                                               ^^^ meta.embedded.expression.typhoon support.function.typhoon
+#                                                      ^^ keyword.control.typhoon
+#                                                            ^ punctuation.definition.string.end.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+
+# Two braces stand for one, and a single closing one is a mistake.
+ let a = f"{{x}} } {{{x}}} \n\u{41}\q";
+#          ^^ string.interpolated.typhoon constant.character.escape.brace.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#            ^ string.interpolated.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#             ^^ constant.character.escape.brace.typhoon
+#                ^ string.interpolated.typhoon invalid.illegal.brace.typhoon
+#                  ^^ constant.character.escape.brace.typhoon
+#                    ^ punctuation.section.interpolation.begin.typhoon
+#                     ^ meta.embedded.expression.typhoon
+#                      ^ punctuation.section.interpolation.end.typhoon
+#                       ^^ constant.character.escape.brace.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#                          ^^ constant.character.escape.typhoon
+#                            ^^^^^^ string.interpolated.typhoon constant.character.escape.unicode.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#                                  ^^ invalid.illegal.escape.typhoon
+
+# What comes after the first colon that is in no brackets is the format specification.
+ let a = f"{x:.2f} {x: >8} {n:d}!";
+#            ^^^^ meta.interpolation.typhoon constant.other.format-spec.typhoon - constant.numeric.integer.typhoon constant.numeric.float.typhoon constant.numeric.hex.typhoon constant.numeric.octal.typhoon constant.numeric.binary.typhoon
+#                ^ punctuation.section.interpolation.end.typhoon - constant.other.format-spec.typhoon
+#                    ^^^^ constant.other.format-spec.typhoon - constant.numeric.integer.typhoon constant.numeric.float.typhoon constant.numeric.hex.typhoon constant.numeric.octal.typhoon constant.numeric.binary.typhoon
+#                           ^ meta.embedded.expression.typhoon - constant.other.format-spec.typhoon
+#                            ^^ constant.other.format-spec.typhoon
+#                               ^ string.interpolated.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+ let a = f"{ {'a': 1}['a'] } {s[1:-1]:>8} {f(x, [y: z])}";
+#             ^^^ meta.interpolation.typhoon string.quoted.single.typhoon
+#                     ^^^ meta.interpolation.typhoon string.quoted.single.typhoon - constant.other.format-spec.typhoon
+#                ^^^ meta.embedded.expression.typhoon - constant.other.format-spec.typhoon
+#                  ^ constant.numeric.integer.typhoon
+#                          ^ punctuation.section.interpolation.end.typhoon - constant.other.format-spec.typhoon
+#                                ^^^ meta.embedded.expression.typhoon - constant.other.format-spec.typhoon
+#                                    ^^^ constant.other.format-spec.typhoon
+#                                       ^ punctuation.section.interpolation.end.typhoon
+#                                                 ^^^ meta.embedded.expression.typhoon - constant.other.format-spec.typhoon
+#                                                      ^ punctuation.section.interpolation.end.typhoon
+ let a = f"{x:{w}} {x:'}'} {(a} b) }.";
+#            ^^^^ constant.other.format-spec.typhoon
+#                ^ punctuation.section.interpolation.end.typhoon - constant.other.format-spec.typhoon
+#                     ^^^ constant.other.format-spec.typhoon string.quoted.single.typhoon
+#                        ^ punctuation.section.interpolation.end.typhoon
+#                            ^^^^^ meta.embedded.expression.typhoon - constant.other.format-spec.typhoon punctuation.section.interpolation.end.typhoon
+#                                  ^ punctuation.section.interpolation.end.typhoon
+#                                   ^ string.interpolated.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+
+# The other kind of quote is a string of its own in there, with any prefix.
+ let a = f"{d['k"]']} {b'\u{41}'} {f'{"x"}: {1}'}";
+#             ^^^^^ meta.embedded.expression.typhoon string.quoted.single.typhoon
+#                  ^ meta.embedded.expression.typhoon - string.quoted.single.typhoon
+#                   ^ punctuation.section.interpolation.end.typhoon
+#                      ^^^^^^^^^ meta.embedded.expression.typhoon string.quoted.single.bytes.typhoon
+#                        ^^^^^^ invalid.illegal.escape.typhoon
+#                                  ^^ meta.embedded.expression.typhoon string.interpolated.typhoon
+#                                    ^ meta.embedded.expression.typhoon punctuation.section.interpolation.begin.typhoon
+#                                     ^^^ meta.embedded.expression.typhoon string.quoted.double.typhoon
+#                                        ^^ meta.interpolation.typhoon string.interpolated.typhoon
+#                                            ^ meta.embedded.expression.typhoon constant.numeric.integer.typhoon
+#                                              ^ string.interpolated.typhoon punctuation.definition.string.end.typhoon
+#                                               ^ string.interpolated.typhoon meta.interpolation.typhoon punctuation.section.interpolation.end.typhoon
+#                                                ^ string.interpolated.typhoon punctuation.definition.string.end.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+
+# The same kind of quote ends the f-string at once, in braces and in brackets.
+ let a = f"{x" + 1;
+#           ^ meta.embedded.expression.typhoon
+#            ^ string.interpolated.typhoon punctuation.definition.string.end.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#              ^ - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+#                ^ constant.numeric.integer.typhoon - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+ let a = f"{d[({" + 1;
+#           ^^^^ meta.embedded.expression.typhoon
+#               ^ string.interpolated.typhoon punctuation.definition.string.end.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#                   ^ constant.numeric.integer.typhoon - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+ let a = f'{x:>8' + f'{d['k']}' + 1;
+#            ^^^ constant.other.format-spec.typhoon
+#               ^ string.interpolated.typhoon punctuation.definition.string.end.typhoon - constant.other.format-spec.typhoon
+#                 ^ - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+#                        ^ string.interpolated.typhoon punctuation.definition.string.end.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#                         ^ - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon meta.interpolation.typhoon meta.embedded.expression.typhoon
+#                          ^^^^ string.quoted.single.typhoon - string.interpolated.typhoon
+#                                 ^ constant.numeric.integer.typhoon - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+
+# Whatever is left open ends with the line.
+ let a = f"{d[(x: 'y
+#                 ^^ meta.embedded.expression.typhoon string.quoted.single.typhoon - constant.other.format-spec.typhoon
+ let a = f'{x:{"
+#^^^ storage.type.typhoon - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+#              ^ constant.other.format-spec.typhoon string.quoted.double.typhoon
+ let a = f"{x
+#^^^ storage.type.typhoon - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+#           ^ meta.embedded.expression.typhoon
+ let a = 1;
+#^^^ storage.type.typhoon - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon meta.interpolation.typhoon meta.embedded.expression.typhoon
+#        ^ constant.numeric.integer.typhoon - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon meta.interpolation.typhoon meta.embedded.expression.typhoon

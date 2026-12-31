@@ -1,3 +1,6 @@
 /target
 /typhoon_build
 .DS_Store
+/editors/vscode/node_modules/
+/editors/vscode/out/
+/editors/vscode/*.vsix

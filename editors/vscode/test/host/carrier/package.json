@@ -1,0 +1,8 @@
+{
+  "name": "typhoon-host-test",
+  "displayName": "Carries the tests into the extension host and does nothing else",
+  "publisher": "kilerd",
+  "version": "0.0.0",
+  "private": true,
+  "engines": { "vscode": "^1.91.0" }
+}

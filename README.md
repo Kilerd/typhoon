@@ -572,23 +572,28 @@ indent = { tab-width = 4, unit = "    " }
 language-servers = ["typhoon"]
 ```
 
-VS Code starts language servers from an extension. The least one has a
-`package.json` that contributes the language (`"languages": [{ "id": "typhoon",
-"extensions": [".ty"] }]`), depends on `vscode-languageclient`, and runs this:
+VS Code has an official extension, [`editors/vscode`](editors/vscode/), with all of the above
+and highlighting. It is not in the Marketplace, so build the package from source, with Node 22
+or later, and install it:
 
-```js
-const { LanguageClient } = require("vscode-languageclient/node");
-let client;
-exports.activate = () => {
-  const server = { command: "typhoon", args: ["lsp"] };
-  client = new LanguageClient("typhoon", "Typhoon", server, {
-    documentSelector: [{ language: "typhoon" }],
-    initializationOptions: { entries: ["main.ty"] },
-  });
-  return client.start();
-};
-exports.deactivate = () => client?.stop();
+```sh
+cd editors/vscode
+npm ci --ignore-scripts
+npm run compile
+npx vsce package
+code --install-extension typhoon-0.1.0.vsix
 ```
+
+It needs VS Code 1.91 or later, on Linux or macOS, and starts the `typhoon` in `PATH` or the
+one that `typhoon.server.path` names. The entry files go into the settings of the workspace,
+`.vscode/settings.json`:
+
+```json
+{ "typhoon.entries": ["main.ty"] }
+```
+
+As the settings of a workspace can name a program to run, the extension stays off, highlighting
+included, until you trust the workspace.
 
 Only messages go to stdout; logs go to stderr, which the editor has to keep apart
 (no `2>&1`). They never contain the text of a document. With
@@ -781,6 +786,7 @@ generated (`docs/DESIGN.md` §6.5).
 | `bench/` | Benchmarks, each in Typhoon and in Go |
 | `site/` | The website server, written in Typhoon |
 | `web/` | The page of the website and its build script |
+| `editors/vscode/` | The extension for VS Code |
 | `docs/DESIGN.md` | The authoritative design document |
 | `docs/rfcs/` | Accepted language and library RFCs |
 | `.github/bootstrap-seed.json` | The release that the bootstrap starts from, with the SHA-256 of its archives |

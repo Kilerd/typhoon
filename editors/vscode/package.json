@@ -1,0 +1,89 @@
+{
+  "name": "typhoon",
+  "displayName": "Typhoon",
+  "description": "The Typhoon programming language: highlighting, diagnostics, completion, navigation, rename, and formatting.",
+  "version": "0.1.0",
+  "publisher": "kilerd",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kilerd/typhoon.git",
+    "directory": "editors/vscode"
+  },
+  "homepage": "https://typhoon.kilerd.me",
+  "bugs": "https://github.com/Kilerd/typhoon/issues",
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages", "Linters", "Formatters"],
+  "main": "./out/extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "The extension runs the compiler that `typhoon.server.path` names."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "typhoon",
+        "aliases": ["Typhoon"],
+        "extensions": [".ty"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "typhoon",
+        "scopeName": "source.typhoon",
+        "path": "./syntaxes/typhoon.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      { "command": "typhoon.restartServer", "title": "Typhoon: Restart Language Server" }
+    ],
+    "configuration": {
+      "title": "Typhoon",
+      "properties": {
+        "typhoon.server.path": {
+          "type": "string",
+          "default": "typhoon",
+          "scope": "machine-overridable",
+          "markdownDescription": "The Typhoon compiler, which is started as `typhoon lsp`: a name to look for in `PATH`, or a path. It has to be `typhoon` itself, or a script that ends with `exec typhoon \"$@\"`: the extension stops the process it started, and no child of it."
+        },
+        "typhoon.entries": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "\\.ty$" },
+          "default": [],
+          "scope": "window",
+          "markdownDescription": "The entry files of the programs in this window, such as `main.ty`. Each is checked as a whole program. References and renames only look at these programs and at open files that none of them loads, so list all of them. An entry is relative to a workspace folder, and the first folder that has the file counts: when two folders both have a `main.ty`, open them in two windows. Every entry has to end with `.ty`."
+        },
+        "typhoon.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "scope": "window",
+          "description": "What is logged of the messages between VS Code and the language server, in the output channel \"Typhoon\" once its log level is \"Trace\": nothing, their names and why a request failed, or all of them. \"verbose\" writes the text of your files to the log as well. What the server itself writes to the log (its stderr) is always there, and never has that text in it."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.91.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "7.1.2",
+    "vscode-languageserver-protocol": "3.18.7",
+    "vscode-oniguruma": "1.7.0",
+    "vscode-textmate": "9.0.0",
+    "vscode-tmgrammar-test": "0.1.3"
+  }
+}
