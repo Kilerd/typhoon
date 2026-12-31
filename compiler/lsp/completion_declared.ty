@@ -356,6 +356,10 @@ impl Reader {
 
     # Whether the statement that begins with the token `at` is in no declaration.
     fn is_stated(self, at: int) -> bool {
+        # What is in braces that are closed belongs to the declaration, wherever a line begins.
+        if self.braces(True) > 0 {
+            return False;
+        }
         let begins_line = self.tokens[at].line_start or at == 0;
         if not begins_line {
             match self.tokens[at - 1].kind {
@@ -365,9 +369,7 @@ impl Reader {
         }
         let is_name = units.name_at(self.tokens, at) is not None;
         let is_param = is_name and self.layers[self.brackets.len()].has_params;
-        # What is in braces that are closed belongs to the declaration, wherever a line begins.
-        let is_after = self.is_past and begins_line and self.braces(True) == 0;
-        let is_outside = self.braces(False) == 0 or is_after;
+        let is_outside = self.braces(False) == 0 or self.is_past and begins_line;
         if is_outside and says_name(self.tokens, at) and not is_param {
             return True;
         }
@@ -384,7 +386,7 @@ impl Reader {
         }
         # Nothing in a body begins like that, but a field does.
         let is_type = self.unit >= 0 and self.layout.units[self.unit].kind == UnitKind.Type;
-        return is_name and has_colon(self.tokens, at) and not is_param and not is_type and self.braces(True) == 0;
+        return is_name and has_colon(self.tokens, at) and not is_param and not is_type;
     }
 
     # Looks at the token `at`, where the parser begins a declaration or not.

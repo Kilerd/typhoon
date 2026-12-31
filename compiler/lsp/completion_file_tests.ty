@@ -230,8 +230,13 @@ fn wrong_inside(files: Files) -> Result<None, str> {
     }
     # In a body that is closed it is none of the file, though a bracket of the header is not.
     for name in ["len", "size"] {
-        let told = told_in_file(play, "main.ty", f"fn a( {{\nprint(1);\n    let {name} = 1;\n}}\nfn main() {{ str(1).l█ }}");
-        want_text(f"{told.has('lower')} {told.is_incomplete}", "True True", f"with a variable `{name}`")?;
+        for indent in ["", "    "] {
+            let function = f"fn a( {{\nprint(1);\n{indent}let {name} = 1;\n}}";
+            for text in [f"{function}\nfn main() {{ str(1).l█ }}", f"fn main() {{ str(1).l█ }}\n{function}"] {
+                let told = told_in_file(play, "main.ty", text);
+                want_text(f"{told.has('lower')} {told.is_incomplete}", "True True", f"with a variable in {repr(text)}")?;
+            }
+        }
     }
     # Behind so much of a comment that the declaration is not parsed as it is.
     let mut filler = "# x";

@@ -310,19 +310,25 @@ fn test_same_import() {
 # however far left the lines of the body begin.
 fn test_broken_headers() {
     for name in ["len", "size"] {
-        for head in ["fn a( {", "fn a(b: int, {", "fn a<T( {"] {
-            let text = f"{head}\nprint(1);\n    let {name} = 1;\n}}\nfn main() {{}}";
-            let gone = cleaned(text, -1);
-            check_true(gone.endswith("/fn main() {}"), f"{repr(text)} can be taken out: {gone}");
+        for one in [f"let {name} = 1;", f"    let {name} = 1;"] {
+            for head in ["fn a( {", "fn a(b: int, {", "fn a<T( {"] {
+                let text = f"{head}\nprint(1);\n{one}\n}}\nfn main() {{}}";
+                let gone = cleaned(text, -1);
+                check_true(gone.endswith("/fn main() {}"), f"{repr(text)} can be taken out: {gone}");
+            }
+            # Behind the body, and in one that is not over, it is one.
+            for text in [
+                f"fn a( {{\nprint(1);\n}}\n{one}\nfn main() {{}}",
+                f"fn a( {{\nprint(1);\n{one}\nfn main() {{}}",
+            ] {
+                let gone = cleaned(text, -1);
+                check_true(gone.endswith("nothing") == (name == "len"), f"{repr(text)}: {gone}");
+            }
         }
-        # Behind the body, and in one that is not over, it is one.
-        for text in [
-            f"fn a( {{\nprint(1);\n}}\n    let {name} = 1;\nfn main() {{}}",
-            f"fn a( {{\nprint(1);\n    let {name} = 1;\nfn main() {{}}",
-        ] {
-            let gone = cleaned(text, -1);
-            check_true(gone.endswith("nothing") == (name == "len"), f"{repr(text)}: {gone}");
-        }
+        # And so it is where the parser begins a declaration, in braces or not.
+        let text = f"const a: int = {{\n1 2\n{name}: int = 1\n}}\nfn main() {{}}";
+        let gone = cleaned(text, -1);
+        check_true(gone.endswith("nothing") == (name == "len"), f"{repr(text)}: {gone}");
     }
 }
 

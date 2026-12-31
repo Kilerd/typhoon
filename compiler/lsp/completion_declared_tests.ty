@@ -131,8 +131,14 @@ fn test_open() {
     check("struct a {\n    b: int\n    c: int\n}", "a");
     check("fn a() { g(\n    b: int;\n    let c = 1;\n) }", "a");
     # A line further left is behind that, unless a brace says that it is not.
-    check("fn a( {\nb(1);\n    let c = 1;\n}\nlet d = 1;", "a d");
-    check("fn a( {\nb(1);\n    let c = 1;", "a c");
+    for indent in ["", " ", "    "] {
+        for one in ["let c = 1;", "let mut c: b = 1;", "c: int = 1;", "c, e: int = 1, 2;", "c = 1;"] {
+            check(f"fn a( {{\nb(1);\n{indent}{one}\n}}\nlet d = 1;", "a d");
+        }
+        check(f"fn a( {{\nb(1);\n{indent}let c = 1;", "a c");
+        check(f"fn a( {{\nb(1);\n}}\n{indent}let c = 1;", "a c");
+        check(f"fn a( {{\nif b {{\n{indent}let c = 1;\n    }}\n{indent}let d = 1;", "a d");
+    }
     # In a body whose brace is not closed the parser takes this for a declaration, too, but there a
     # field is one, and so is what is in braces that are closed.
     check("fn a() {\n    b: int = 1;\n    c = 1;", "a b");
@@ -221,6 +227,7 @@ fn test_begun() {
         # After the mistake it goes on in the braces, as if nothing was open.
         ("const a: b = {\n    1 2\n    fn c() {}\n}", "a", "a c"),
         ("const a: b = {\n    1 2\n    c: int = 1\n}", "a", "a c"),
+        ("const a: b = {\n1 2\nc: int = 1\n}", "a", "a c"),
         ("const a: b = {\n    1 2\n    struct c {}\n    import d as e\n}", "a", "a c d e"),
         ("const a: b = {\n    1 2\n    fn c(d: int) {\n        let e = 1\n    }\n}", "a", "a c"),
         ("def a(b: c\nd e\n )", "a e", "a e"),
