@@ -38,6 +38,10 @@ class Books {
   constructor(home) {
     const own = createRequire(path.join(home, "out", "extension.js"))("vscode");
     assert.notEqual(own, vscode, "this is the one of the extension");
+    // The extension replaces these for a moment, which does nothing in a VS Code that has made them read-only.
+    for (const name of ["onDidOpenTextDocument", "onDidChangeTextDocument", "onDidCloseTextDocument"]) {
+      assert.ok(Object.getOwnPropertyDescriptor(own.workspace, name)?.writable, `workspace.${name} can be replaced`);
+    }
     for (const part of ["workspace", "window", "languages", "commands"]) this.watch(part, own[part]);
     // Its methods cannot be replaced, so the whole of it is.
     const tabGroups = Object.create(own.window.tabGroups);
@@ -49,7 +53,9 @@ class Books {
       let value;
       if (/^(on|register|create)[A-Z]/.test(name)) value = this.counted(`${part}.${name}`, from[name]);
       else if (/^show\w+Message$/.test(name)) value = this.noted(from[name]);
-      if (value) Object.defineProperty(target, name, { configurable: true, writable: true, value });
+      // What was read-only stays so, for the extension to see.
+      const { writable = false } = Object.getOwnPropertyDescriptor(target, name) ?? {};
+      if (value) Object.defineProperty(target, name, { configurable: true, enumerable: true, writable, value });
     }
   }
   counted(name, make) {
@@ -147,7 +153,7 @@ async function run(steps, world) {
     }
     fs.appendFileSync(file("result"), `ok ${name} (${Math.round(performance.now() - start)} ms)\n`);
   }
-  fs.appendFileSync(file("result"), "done\n");
+  fs.appendFileSync(file("result"), `done ${process.pid}\n`);
 }
 
 function position(document, needle, skip = 0) {

@@ -29,11 +29,12 @@ function unique(words, name) {
   return words;
 }
 
-// `match text { "a" | "b" => { return x; } … _ => { return y; } }`, as pairs of a word and what is returned for it.
-function arms(name, where) {
+// `match text { "a" | "b" => { return x; } … _ => { return OTHER; } }`, as pairs of a word and what is returned for it.
+function arms(name, where, other) {
   const at = `\`${name}\` in compiler/${where}`;
-  const whole = /^match \w+ {\s*([^]*?)\s*_ => { return \w+; }\s*}$/.exec(body(name, where));
+  const whole = /^match \w+ {\s*([^]*?)\s*_ => { return (\w+); }\s*}$/.exec(body(name, where));
   assert.ok(whole, `${at} is one \`match\` with a last arm for the rest`);
+  assert.equal(whole[2], other, `${at} says ${other} for any other word`);
   const arm = new RegExp(`((?:${STRING})(?:\\s*\\|\\s*(?:${STRING}))*)\\s*=>\\s*{ return ([\\w.]+); }\\s*`, "y");
   const pairs = [];
   while (arm.lastIndex < whole[1].length) {
@@ -46,16 +47,25 @@ function arms(name, where) {
   return pairs;
 }
 
-const matched = (name, where) => arms(name, where).map(([word]) => word);
+// The words for which such a function says True.
+function matched(name, where) {
+  const pairs = arms(name, where, "False");
+  for (const [word, value] of pairs) assert.equal(value, "True", `\`${name}\` in compiler/${where} knows ${word}`);
+  return pairs.map(([word]) => word);
+}
 
-// The words that `name` is compared with. Every quote and every use of `name` in an operator is part of such a
-// comparison.
-function compared(name, where) {
-  const text = body(name, where);
-  const known = new RegExp(`\\bname [=!]= (?:${STRING})|\\bname is None\\b|\\blet name = `, "g");
-  const unknown = /["']|\bname\s*(?:[=!<>]=?|\b(?:in|not|is)\b)/;
-  assert.doesNotMatch(text.replaceAll(known, ""), unknown, `\`${name}\` in compiler/${where} compares \`name\` with words`);
-  return unique(wordsOf(text), name);
+// The words of `name == "a" or name == "b" …` in the one place of a function that `around` describes, with WORDS for
+// the comparisons. Nothing else in the function has quotes or tells names apart.
+function compared(name, where, around, operator = "==") {
+  const text = body(name, where).replaceAll(/\s+/g, " ");
+  const at = `\`${name}\` in compiler/${where}`;
+  const one = `name ${operator} (?:${STRING})`;
+  const place = around.replaceAll(/[;(){}.]/g, "\\$&").replace("WORDS", `(${one}(?: or ${one})*)`);
+  const found = [...text.matchAll(new RegExp(place, "g"))];
+  assert.equal(found.length, 1, `${at} has \`${around}\` once, with comparisons of \`name\``);
+  const rest = text.replace(found[0][0], "").replaceAll(/\bname is None\b|\blet name = /g, "");
+  assert.doesNotMatch(rest, /["']|\bname\s*(?:[=!<>]=?|\b(?:in|not|is)\b)/, `${at} compares \`name\` nowhere else`);
+  return unique(wordsOf(found[0][1]), name);
 }
 
 // What stands around the list of words in each rule that has one, and nothing else is in it.
@@ -84,24 +94,41 @@ function words(rule) {
   return unique(list.split("|"), rule);
 }
 
-// Any other rule with letters in it could bring in words that nobody looks at. These have none, or not as words.
-const OTHERS = /^(comment|code|number|capitalized|(string|bytes|fstring|escape|hole|group)(-.*)?)$/;
-for (const rule of Object.keys(source.repository)) assert.ok(FORMS[rule] || OTHERS.test(rule), `the rule ${rule} is known`);
-for (const pattern of [...source.patterns, ...source.repository.code.patterns]) {
-  assert.deepEqual(Object.keys(pattern), ["include"]);
+// The other rules. There are no words in them, only the prefix of a literal and the letter after a backslash.
+const QUOTED = ["string", "bytes", "fstring", "hole", "group"].flatMap((rule) => [`${rule}-double`, `${rule}-single`]);
+const OTHERS = ["comment", "string", "escape", "escape-plain", "escape-unknown", "bytes-text", "fstring-text", "code"];
+OTHERS.push("number", "capitalized", ...QUOTED);
+assert.deepEqual(Object.keys(source).toSorted(), ["fileTypes", "name", "patterns", "repository", "scopeName"]);
+assert.deepEqual(Object.keys(source.repository).toSorted(), [...Object.keys(FORMS), ...OTHERS].toSorted(), "the rules");
+const KEYS = /^(comment|name|contentName|match|begin|end|captures|beginCaptures|endCaptures|patterns|include|\d+)$/;
+function check(rule, node) {
+  for (const [key, value] of Object.entries(node)) {
+    if (!Array.isArray(node)) assert.match(key, KEYS, `the rule ${rule}`);
+    if (key === "include") {
+      assert.ok(value[0] === "#" && Object.hasOwn(source.repository, value.slice(1)), `the rule ${rule}: ${value}`);
+    }
+    if (typeof value === "object") check(rule, value);
+    else if (["match", "begin", "end"].includes(key) && !(FORMS[rule] && node === source.repository[rule])) {
+      const plain = value.replace(/^\\b\([bf]\)\(["']\)$/, "").replaceAll(/\\\\[ux]|\\.|\[(?:[^\]\\]|\\.)*\]/g, "");
+      assert.doesNotMatch(plain, /[A-Za-z]/, `the rule ${rule} has no word in ${value}`);
+    }
+  }
 }
+check("patterns", source.patterns);
+for (const [rule, node] of Object.entries(source.repository)) check(rule, node);
 
 const same = (rules, expected) => {
   const actual = rules.flatMap(words);
   assert.deepEqual(actual.toSorted(), expected.toSorted(), `${rules.join(", ")} against the compiler`);
 };
 
-const keywords = arms("lookup_keyword", "lexer/token.ty");
+const keywords = arms("lookup_keyword", "lexer/token.ty", "None");
 same(KEYWORDS, keywords.map(([word]) => word));
-const reflection = ["is_meta_primitive", "is_const_iterable"].flatMap((name) => compared(name, "parser/meta_exprs.ty"));
+const META = "parser/meta_exprs.ty";
+const reflection = ["is_meta_primitive", "is_const_iterable"].flatMap((name) => compared(name, META, "return WORDS;"));
 same(["reflection"], reflection);
-same(["attribute"], compared("parse_at_stmt", "parser/meta_exprs.ty"));
-same(["build"], compared("at_const_build", "parser/reflect.ty"));
+same(["attribute"], compared("parse_at_stmt", META, "if WORDS { return self.reject_nested_attribute(); }"));
+same(["build"], compared("at_const_build", "parser/reflect.ty", "if name is None or WORDS { return False; }", "!="));
 same(["builtin-type"], [...matched("is_builtin_type", "sema/types_defs.ty"), "Result"]);
 same(["builtin-function"], matched("is_builtin", "sema/exprs_names.ty"));
 same(["self"], ["self"]);
@@ -113,7 +140,7 @@ for (const word of [...words("function-name"), ...words("type-name")]) assert.ok
 const kinds = new Map(keywords.map(([word, kind]) => [kind, word]));
 assert.equal(kinds.size, keywords.length);
 const next = body("parse_const_stmt", "parser/reflect.ty").replace("let k1 = self.peek_at(1);", "");
-const after = [...next.matchAll(/token_kind_eq\(k1, (TokenKind\.\w+)\)/g)];
+const after = [...next.matchAll(/\bif token_kind_eq\(k1, (TokenKind\.\w+)\) {/g)];
 assert.equal(after.length, next.match(/\bk1\b/g).length, "every use of `k1` compares it with a token");
 same(["compile-time"], after.map(([, kind]) => kinds.get(kind)));
 

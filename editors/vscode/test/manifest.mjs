@@ -91,6 +91,8 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), "typhoon-vsix-"));
 try {
   const names = execFileSync("unzip", ["-Z1", path.resolve(vsix)], { encoding: "utf8" }).split("\n").slice(0, -1);
   execFileSync("unzip", ["-q", path.resolve(vsix), "-d", directory]);
+  // A link would be read as the file that it leads to, wherever that is when the package is installed.
+  for (const name of names) assert.ok(fs.lstatSync(path.join(directory, name)).isFile(), `${name} is a plain file`);
   const manifest = JSON.parse(read(directory, "extension/package.json"));
   checkManifest(manifest);
   const size = checkFiles(directory, names, manifest);

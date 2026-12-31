@@ -9,11 +9,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { judge } from "./verdict.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const editor = JSON.parse(fs.readFileSync(new URL("../vscode.json", import.meta.url), "utf8"));
 const LIMIT = 60_000; // for one suite, which takes about 15 seconds
-const CRASH = 128 + os.constants.signals.SIGSEGV;
 const SUITES = { suite: "one", folders: "folders.code-workspace" };
 
 const { TYPHOON, VSCODE_CACHE = path.join(os.homedir(), ".cache", "typhoon-vscode") } = process.env;
@@ -117,11 +117,8 @@ async function run(suite, code, extensions, root) {
     return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   };
   console.log(`${suite}:\n${text("result")}`);
-  // On a busy machine VS Code now and then crashes while it quits. That is not for this test to judge, once the last
-  // step is done and the extensions have ended well.
-  const isQuit = ended === CRASH && /Extension host with pid \d+ exited with code: 0,/.test(text("output"));
-  if (isQuit) console.log("VS Code crashed when it quit");
-  const isDone = (ended === 0 || isQuit) && text("result").endsWith("done\n");
+  const { isDone, hasCrashed } = judge(ended, text("result"), text("output"));
+  if (hasCrashed) console.log("VS Code crashed when it quit");
   if (!isDone) {
     for (const name of ["output", "fake", "servers", "overlaps"]) console.error(`--- ${name}\n${text(name)}`);
     const last = `log-${text("servers").trim().split("\n").at(-1)}`;

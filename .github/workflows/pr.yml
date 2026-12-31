@@ -386,10 +386,7 @@ jobs:
         run: npm run compile
 
       - name: Test starting and stopping the server
-        run: |
-          node --test test/lifecycle.mjs
-          node --test test/server.mjs
-          node --test test/client.mjs
+        run: node --test test/lifecycle.mjs test/server.mjs test/client.mjs
 
       - name: Test the scopes of the grammar
         run: npx vscode-tmgrammar-test 'test/grammar/*.ty'
@@ -413,7 +410,9 @@ jobs:
         run: node test/smoke.mjs
 
       - name: Test the package in VS Code
-        run: node test/host/run.mjs "$RUNNER_TEMP/typhoon.vsix"
+        run: |
+          node --test test/verdict.mjs
+          node test/host/run.mjs "$RUNNER_TEMP/typhoon.vsix"
 
       - name: Check that git ignores everything that was built
         working-directory: .
