@@ -81,8 +81,9 @@ struct Mending {
     bytes: int
     # Where the first error of the last attempt is, in what was parsed.
     wrong: int
-    # What the parser has made of the declaration as it is, with all of its mistakes.
-    given: Module | None
+    # The bytes of what was parsed first, with all of its mistakes, at which the parser begins
+    # declarations. `None` if it is too large to be parsed.
+    begins: list<int> | None
 }
 
 impl Mending {
@@ -97,9 +98,10 @@ impl Mending {
         self.parses += 1;
         self.bytes += source.byte_len();
         let bag = diag_types.DiagnosticBag.new();
-        let tree = parser_mod.parse_module(0, source, bag);
-        if self.given is None {
-            self.given = tree;
+        let begins: list<int> = [];
+        let tree = parser_mod.parse_noting(0, source, bag, begins);
+        if self.begins is None {
+            self.begins = begins;
         }
         for diag in bag.items {
             if diag.is_error() {
@@ -131,7 +133,8 @@ impl Mending {
         );
     }
 
-    # Leaves everything as it is, but for a few bytes at the end of the line.
+    # Leaves everything as it is, but for a few bytes at the end of the line. If even the first
+    # attempt is too large, none of the others is made: `begins` stays `None`.
     fn keep_rest(self) -> Mended | None {
         let c = self.cursor;
         let mut last = c.token;
@@ -147,34 +150,43 @@ impl Mending {
             if tree is not None {
                 return self.done(body, tree, use_after(c), False, addition == "");
             }
+            if self.begins is None {
+                return None;
+            }
         }
         return None;
     }
 
     # Whether another declaration would go with what comes after the name, as one in the same line.
     # Then its name would be nowhere, or mean something else. `open` are the brackets around the
-    # name. In front of a block, the methods there do not matter.
-    fn loses_a_name(self, open: Brackets) -> bool {
-        let (c, unit, given) = (self.cursor, self.unit, self.given);
-        if given is not None {
-            let from_here = self.before.byte_len() + c.start - self.start;
-            for name in declared.given_by(given) {
-                if name.span[1] > from_here {
-                    return True;
-                }
-            }
-        }
+    # name. In front of a block, the methods there do not matter. The parser begins declarations at
+    # the bytes `begins` of what was parsed.
+    fn loses_a_name(self, open: Brackets, begins: list<int>) -> bool {
+        let (c, unit) = (self.cursor, self.unit);
         if open.counts[3] > 0 and declared.is_any_in(c.tokens, c.token + 1, unit.end) {
             return True;
         }
-        return len(declared.names_in(c.raw, c.tokens, c.layout, unit, c.token + 1, unit.end)) > 0;
+        # In the file they are somewhere else. What comes before the declaration is not in it.
+        let moved = self.start - self.before.byte_len();
+        let there = [at + moved for at in begins if at + moved >= self.start];
+        let first = c.layout.units[unit.root].first;
+        for name in declared.names_in(c.raw, c.tokens, c.layout, there, first, unit.end) {
+            if name.at > c.token and (name.is_item or declared.is_builtin(name.name)) {
+                return True;
+            }
+        }
+        return False;
     }
 
     # Leaves out what comes after the name, and closes the brackets that are open there.
     fn cut_rest(self) -> Mended | None {
-        let c = self.cursor;
+        let (c, begins) = (self.cursor, self.begins);
+        if begins is None {
+            # Nobody knows what would be lost.
+            return None;
+        }
         let open = c.brackets(self.unit);
-        if is_before_clause(c, self.unit, open) or self.loses_a_name(open) {
+        if is_before_clause(c, self.unit, open) or self.loses_a_name(open, begins) {
             return None;
         }
         # What there is between the gaps: before the first one, and after each of them.
@@ -475,7 +487,7 @@ pub fn mend(c: Cursor) -> Mended | None {
         parses=0,
         bytes=0,
         wrong=-1,
-        given=None,
+        begins=None,
     );
     let kept = mending.keep_rest();
     return if kept is None { mending.cut_rest() } else { kept };

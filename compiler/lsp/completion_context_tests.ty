@@ -288,7 +288,7 @@ fn test_units() {
 fn lacking_in(text: str) -> str {
     let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
     let found = layout(text);
-    let all = units.lacking(tokens, found);
+    let all = units.closing_of(tokens, found).lacking;
     let (mut each, mut once) = ("", "");
     for i in range(len(all)) {
         let unit = found.units[i];
@@ -317,6 +317,26 @@ fn test_lacking() {
     check_text(lacking_in("fn a() {\n fn b(\nx } )\n"), ", but b", "and by one too much");
 }
 
+# The brackets of `text` that one of the same kind closes, with a `~` for each other word.
+fn closed_in(text: str) -> str {
+    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+    let closed = units.closing_of(tokens, layout(text)).closed;
+    let raw = text.encode();
+    let mut out = "";
+    for i in range(len(tokens) - 1) {
+        let shown = if closed[i] { raw[tokens[i].span[1]:tokens[i].span[2]].decode_lossy() } else { "~" };
+        out += shown;
+    }
+    return out;
+}
+
+fn test_closed() {
+    check_text(closed_in("( [ { x } ] )"), "([{~~~~", "all of them");
+    check_text(closed_in("( [ x ) ( { }"), "(~~~~{~", "one that is closed by another kind");
+    check_text(closed_in("{ ( } ) ["), "{~~~~", "one that is never closed");
+    check_text(closed_in("fn a(b: c) {\nfn d(e {}\n"), "~~(~~~~~~~~~{~", "in declarations");
+}
+
 fn test_brackets() {
     let text = "( [ { ) ] ( } { ] (";
     let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
@@ -341,5 +361,6 @@ pub fn run() {
     test_imports();
     test_units();
     test_lacking();
+    test_closed();
     test_brackets();
 }

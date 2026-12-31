@@ -343,11 +343,19 @@ pub fn brackets_in(tokens: list<Token>, first: int, end: int) -> Brackets {
     return found;
 }
 
-# Which of the units of `layout` lack a bracket: one that opens in there and is not closed, or only
-# since one closes that is around the unit. Units may be in each other in any number, so there is
-# one walk for all of them.
-pub fn lacking(tokens: list<Token>, layout: Layout) -> list<bool> {
+# What the brackets of a file say when all of it is known.
+pub struct Closing {
+    # Which of the units lack a bracket: one that opens in there and is not closed, or only since
+    # one closes that is around the unit.
+    lacking: list<bool>
+    # For each token whether it opens a bracket and one of the same kind closes it.
+    closed: list<bool>
+}
+
+# Units may be in each other in any number, so there is one walk for all of them.
+pub fn closing_of(tokens: list<Token>, layout: Layout) -> Closing {
     let count = len(layout.units);
+    let closed = [False for _ in tokens];
     # The furthest bracket that closes one of the unit, and the first one that any of those opens.
     let (last, first) = ([-1 for _ in range(count)], [len(tokens) for _ in range(count)]);
     let mut found = Brackets.new();
@@ -364,6 +372,7 @@ pub fn lacking(tokens: list<Token>, layout: Layout) -> list<bool> {
         }
         if len(open) > found.len() {
             let begins = open[found.len()];
+            closed[begins] = bracket(tokens[at].kind) < 0;
             while len(open) > found.len() {
                 note(last, first, layout.owners[open.pop()], at, begins);
             }
@@ -381,7 +390,7 @@ pub fn lacking(tokens: list<Token>, layout: Layout) -> list<bool> {
         out[i] = last[i] >= unit.end or first[i] < unit.first;
         note(last, first, unit.outer, last[i], first[i]);
     }
-    return out;
+    return Closing(lacking=out, closed=closed);
 }
 
 fn note(last: list<int>, first: list<int>, unit: int, closes: int, begins: int) {

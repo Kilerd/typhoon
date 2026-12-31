@@ -5,6 +5,7 @@ import std.env;
 
 import diag.types as diag_types;
 import lsp.completion_mend as mending;
+import lsp.completion_mend.MAX_BYTES;
 import lsp.completion_mend.Mended;
 import lsp.completion_mend.Usage;
 import lsp.completion_tests_support.NAME;
@@ -244,20 +245,40 @@ fn test_declarations() {
     check("fn f() { let x = s.█ } import a;", "cut read fn f() { let x = s.█; }");
     check("fn f() {\n    g(s.█\n        fn h() {}", "nothing");
     check("fn f() { let a = (s.█; const for b in c {} }", "cut read fn f() { let a = (s.█); }");
+    # What is at the cursor itself is not lost.
+    check("fn f() {\n    a█: int = (", "cut read fn f() {/    █ }");
     # Methods are lost as well, but not in front of all of them.
     check("impl S { fn a(self) { self.█ fn b(self) {} }", "nothing");
     check("impl S {\n    fn a(self) { self.█ fn b(self) {}\n}", "nothing");
     check("impl █ x {\n    fn a(self) {}\n}", "cut read impl █ {}");
     # A constant without its keyword is a declaration, too, but not a statement in the same body.
     check("fn f() {\n    s.a█\nb: int = 1;", "nothing");
-    check("fn f() { g(s.a█\nlet b = 1;", "nothing");
+    # Nobody can use what a `let` gives outside of a function, but it may be a name of the language.
+    check("fn f() { g(s.a█\nlet str = 1;", "nothing");
+    check("fn f() { g(s.a█\nlet b = 1;", "cut read fn f() { g(s.█) }");
     # The parser finds it as well if the colon is in the next line, or a bracket is open before it.
-    for lost in ["b: int = 1;", "b\n: int = 1;", "  b\n  : int = 1;", "  g(1\n    b: int = 1;", "  {\n    b\n: int = 1;"] {
+    # It makes nothing of one without a value, but takes it for one.
+    for lost in [
+        "b: int = 1;",
+        "b\n: int = 1;",
+        "b: int;",
+        "  b\n  : int = 1;",
+        "  g(1\n    b: int = 1;",
+        "  g(1\n    b: int;",
+        "  g(1\n    b\n: int;",
+        "  g([(1\n    b: int;",
+        "  g(1\n    const b;",
+        "  {\n    b\n: int = 1;",
+        "  g(\n fn c() {\nlet = 1; }\n b: int;\n)",
+    ] {
         check(f"fn f() {{\n    s.a█; }}\n{lost}", "nothing");
     }
-    for other in ["b\n(1);", "  g(1\n    b(1);", "g(b: int);"] {
+    for other in ["b\n(1);", "  g(1\n    b(1);", "g(b: int);", "  g(1\n    let b = 1;"] {
         check(f"fn f() {{\n    s.a█; }}\n{other}", "cut read fn f() {/    s.█ }");
     }
+    check("fn f() {\n    s.a█; }\n  g(1\n    let str = 1;", "nothing");
+    check("fn f() {\n    s.a█; }\n  g(1\n    let (b, str) = 1;", "nothing");
+    check("fn f() {\n    s.a█; }\n  g(1,\n    str=1);", "cut read fn f() {/    s.█ }");
     check("fn f() {\n    g(s.a█\n    b = 1;\n    let c = 1;\n}", "cut read fn f() {/    g(s.█) }");
 }
 
@@ -291,6 +312,45 @@ fn test_limits() {
     check_true(mended(f"fn f() {{\n{comment}{comment}match x {{ a => x.█ + }}") is None, "too many bytes");
 }
 
+# Nothing is left out of a declaration that is too large to be parsed as it is, since nobody knows
+# what else is in it. What comes after the name counts as well.
+fn test_too_large() {
+    let mut filler = "x";
+    while filler.byte_len() < MAX_BYTES {
+        filler += filler;
+    }
+    let (before, whole) = ("fn f() {\n    s.a█;", mended("fn f() {\n    s.a█;\n    # \n}"));
+    if whole is None {
+        fail("a short function cannot be mended");
+        return;
+    }
+    let room = MAX_BYTES - whole.source.byte_len();
+    let most = mended(f"{before}\n    # {filler[:room]}\n}}");
+    if most is None {
+        fail("the largest function cannot be mended");
+        return;
+    }
+    check_int(most.source.byte_len(), MAX_BYTES, "the bytes of the largest function");
+    check_true(most.is_plain and most.parses == 1, "it is parsed as it is");
+    check_true(mended(f"{before}\n    # {filler[:room + 1]}\n}}") is None, "one byte more");
+    # With a mistake it is parsed once more, without what comes after the name.
+    for one in [("b(1);", True), ("str: int = 1;", False), ("str: int;", False), ("str\n: int;", False)] {
+        let (last, can_go) = one;
+        let after = f"\n  g(1\n    {last}";
+        # The mark goes, and the name is longer than the one there.
+        let size = f"{before} }}\n# {after}".byte_len() - 3 - 1 + NAME.byte_len();
+        let cut = "fn f() {\n    s. }".byte_len() + NAME.byte_len();
+        for spare in [cut, cut - 1, 0, -1] {
+            let found = mended(f"{before} }}\n# {filler[:MAX_BYTES - size - spare]}{after}");
+            let label = f"{repr(last)} with {spare} bytes to spare";
+            check_true((found is not None) == (can_go and spare == cut), label);
+            if found is not None {
+                check_text(shown(found.source), "fn f() {/    s.█ }", label);
+            }
+        }
+    }
+}
+
 pub fn run() {
     test_kept();
     test_plain();
@@ -301,4 +361,5 @@ pub fn run() {
     test_declarations();
     test_brackets();
     test_limits();
+    test_too_large();
 }

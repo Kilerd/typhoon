@@ -4,6 +4,7 @@ import lsp.completion.Effort;
 import lsp.completion.Search;
 import lsp.completion_context.Cursor;
 import lsp.completion_mend as mending;
+import lsp.completion_mend.MAX_BYTES;
 import lsp.tests_completion.told_at;
 import lsp.tests_completion.told_in_file;
 import lsp.tests_play.Play;
@@ -166,17 +167,6 @@ fn wrong_elsewhere(files: Files) -> Result<None, str> {
         let told = told_in_file(play, "main.ty", f"{lost}\nfn main() {{ str(1).█ }}");
         want_text(told.text(), "…", f"a builtin name in {repr(lost)}")?;
     }
-    # The same after the cursor.
-    let after = told_in_file(play, "main.ty", "fn main() { let a = (str(1).█ } fn str(a: int) {}");
-    want_text(after.text(), "…", "a builtin name in the same line")?;
-    let below = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█\nstr: int = 1;\n");
-    want_text(below.text(), "…", "a builtin name in the next line")?;
-    for lost in ["str: int = 1;", "str\n: int = 1;", "  g(1\n    str: int = 1;"] {
-        let told = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{lost}\n");
-        want_text(told.text(), "…", f"a builtin name in {repr(lost)}, after the cursor")?;
-    }
-    let none = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█; }\nstr\n(2);\n");
-    want_text(f"{none.has('lower')}", "True", "a name that is not lost")?;
     # A name that is lost and means nothing else, and the name of a method, are no reason to say nothing.
     for lost in [
         "size: int = 1;",
@@ -195,6 +185,52 @@ fn wrong_elsewhere(files: Files) -> Result<None, str> {
     files.write("ring.ty", "import main;\npub fn y() {}\n")?;
     let ring = told_in_file(play, "main.ty", f"import ring;\n{source}");
     return want_text(ring.text(), "…", "two files that need each other");
+}
+
+# A declaration after the cursor that would go with what is left out there.
+fn wrong_after(files: Files) -> Result<None, str> {
+    let play = start(files, ["main.ty"]);
+    let after = told_in_file(play, "main.ty", "fn main() { let a = (str(1).█ } fn str(a: int) {}");
+    want_text(after.text(), "…", "a builtin name in the same line")?;
+    let below = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█\nstr: int = 1;\n");
+    want_text(below.text(), "…", "a builtin name in the next line")?;
+    for lost in [
+        "str: int = 1;",
+        "str\n: int = 1;",
+        "  g(1\n    str: int = 1;",
+        "  g(1\n    str: int;",
+        "  g(1\n    str\n: int;",
+        "  g(1\n    let str = 1;",
+    ] {
+        let told = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{lost}\n");
+        want_text(told.text(), "…", f"a builtin name in {repr(lost)}, after the cursor")?;
+        let other = lost.replace("str", "text");
+        let shown = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{other}\n");
+        let can_go = "let" in other;
+        want_text(f"{shown.has('lower')}", f"{can_go}", f"another name in {repr(other)}, after the cursor")?;
+    }
+    let none = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█; }\nstr\n(2);\n");
+    want_text(f"{none.has('lower')}", "True", "a name that is not lost")?;
+    return Ok(None);
+}
+
+# What is in others, each of them with a mistake, and which name it has.
+fn wrong_inside(files: Files) -> Result<None, str> {
+    let play = start(files, ["main.ty"]);
+    for name in ["str", "size"] {
+        for last in [f"let {name} = 1;", f"{name}: int;", f"{name}\n: int;"] {
+            let lost = f"fn a() {{\nlet = 1; }}\ng(\n fn b() {{\nlet = 1; }}\n {last}\n)\n";
+            let told = told_in_file(play, "main.ty", f"{lost}fn main() {{ str(1).l█ }}");
+            want_text(f"{told.has('lower')} {told.is_incomplete}", f"{name == 'size'} True", f"with {repr(last)}")?;
+        }
+    }
+    # Behind so much of a comment that the declaration is not parsed as it is.
+    let mut filler = "# x";
+    while filler.byte_len() < MAX_BYTES {
+        filler += filler;
+    }
+    let large = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{filler}\n  g(1\n    str: int = 1;\n");
+    return want_text(f"{large.text()} {large.said}", "… completion, 0 loads, 0 parses, not checked, 0 names, incomplete", "too large");
 }
 
 # Nothing that the session has is another one afterwards.
@@ -325,6 +361,8 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         8 => { return many_errors(files); }
         9 => { return between(files); }
         10 => { return loaded_again(files); }
+        11 => { return wrong_inside(files); }
+        12 => { return wrong_after(files); }
         _ => { return std(files); }
     }
 }
@@ -342,6 +380,8 @@ pub fn run() {
         "errors in several files",
         "a file that is changed while it is read",
         "a program that is loaded again",
+        "declarations that are in others",
+        "declarations after the cursor",
         "the standard library",
     ];
     for i in range(len(labels)) {

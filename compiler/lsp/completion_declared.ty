@@ -1,107 +1,343 @@
-# Which names a file has from a piece of it that is about to go. With a mistake in that piece the
-# parser may have given up before it came to a name, so besides what it has understood this looks
-# at the words alone: at the usual ways to declare something, and at those that are wrong but say
-# as clearly what is meant, such as a constant without `const`.
+# Which names a file has, whatever mistakes there are in it. Whoever takes a piece out of it needs
+# to know them: a name that is gone may mean something that the language has.
 #
-# What is in the braces of a declaration, such as a method, is no name of the file. If a bracket
-# is not closed, nobody knows where that ends, and then rather too much is a name than too little.
+# The parser says where it takes something for a declaration, and nothing of that is left out here,
+# also if it has made nothing of it. While a `{` is not closed it takes what follows for a part of
+# the same declaration, so the words are looked at as well, wherever they are. What is in braces
+# that are closed is no name of the file, such as a method, and neither is a parameter. A `(` that
+# somebody has forgotten to close hides nothing.
+#
+# All names are found at once, before anybody knows which pieces go. So how those are in each other
+# does not matter.
 
-import ast.items.Item;
-import ast.items.Module;
-import ast.types.Ident;
 import lexer.token.Token;
 import lexer.token.TokenKind;
 import lsp.completion_unit as units;
 import lsp.completion_unit.Brackets;
+import lsp.completion_unit.Closing;
 import lsp.completion_unit.Layout;
 import lsp.completion_unit.Unit;
 import lsp.completion_unit.UnitKind;
 import sema.builtin_members;
 import stdsrc.mod as stdsrc_mod;
 
-struct Piece {
+# A name that the file may have from the token `at`.
+pub struct Declared {
+    at: int
+    name: str
+    # Whether a declaration may come of it. Nothing does of a `let` or of `a = 1` that is in none.
+    # So nobody can use that name, but it says that somebody means it.
+    is_item: bool
+}
+
+# The first of the brackets that are open at some place.
+struct Layer {
+    # How many of them are a `{`, how many of those are closed, and which one is the last, or -1.
+    braces: int
+    closed: int
+    last: int
+    # Whether the last bracket begins the parameters of a function, and is closed.
+    has_params: bool
+}
+
+struct Reader {
     raw: bytes
     tokens: list<Token>
     layout: Layout
-    # Whether a bracket is not closed. Then a line that begins in no more than `edge` bytes may be
-    # in no declaration any more.
-    is_open: bool
-    edge: int
-    # Whether a function in open braces may be one that comes after them, and no method.
-    may_follow: bool
+    closing: Closing
+    # For each unit how far right a line may begin that is in none any more, since it or one around
+    # it lacks a bracket, or -1. And whether a function there may be one that comes after it.
+    edges: list<int>
+    may_follow: list<bool>
+    # From which bracket on each unit has them, of those that are open. An outer one that is closed
+    # in there has taken all with it that came after it.
+    bases: list<int>
+    # The brackets that are open since the outermost unit began, and what the first ones are.
     brackets: Brackets
-    names: list<str>
-    # After `import` and `pub` every word may be a name.
+    layers: list<Layer>
+    # The innermost unit, or -1. Then all of it is about what comes between two of them.
+    unit: int
+    edge: int
+    # Whether there was a line in there that begins no further right than `edge`, so that all that
+    # comes may be in none any more. And the same for each unit.
+    is_past: bool
+    passed: list<bool>
+    # Whether the word is in front of the first bracket of what the parser takes for a declaration,
+    # and whether every word may be a name, as after `import` and `pub`.
+    is_head: bool
     takes_all: bool
+    # Whether the next `(` begins the parameters of a function.
+    is_header: bool
     # In how many bytes the last line begins, and the one that ends in `:` and has lines further
     # right below it, or -1. That is how other languages write a block.
     line: int
     block: int
-    # Whether that line begins further right than the innermost declaration that it is in, so that
-    # this is not over yet. A bracket may be missing or too much before.
-    is_inner: bool
+    found: list<Declared>
 }
 
-# The name that is declared by the word at `at`, as in `fn a`.
-fn declared_by(tokens: list<Token>, at: int) -> str | None {
+# The names that the word at `at` declares, as in `fn a`. Before one there may be words that mean
+# nothing here, as in `enum class a`.
+fn declared_by(tokens: list<Token>, at: int) -> list<str> {
     match tokens[at].kind {
+        TokenKind.Const => {
+            match tokens[at + 1].kind {
+                TokenKind.Ident(_) | TokenKind.Mut | TokenKind.LParen => { return named_by(tokens, at + 1); }
+                _ => { return []; }
+            }
+        }
         TokenKind.Fn
         | TokenKind.Struct
         | TokenKind.Union
         | TokenKind.Enum
         | TokenKind.Trait
-        | TokenKind.Extern
-        | TokenKind.Const => {
-            return units.name_at(tokens, at + 1);
+        | TokenKind.Extern => {
+            return words_from(tokens, at + 1);
         }
-        _ => { return None; }
+        _ => { return []; }
+    }
+}
+
+# The names in the pattern that begins with the token `at`, as in `let (a, mut b) = c;`. It goes on
+# in the next line after a comma and in brackets, but never into another declaration.
+fn named_by(tokens: list<Token>, at: int) -> list<str> {
+    let names: list<str> = [];
+    let mut depth = 0;
+    let mut goes_on = True;
+    for next in range(at, len(tokens)) {
+        if tokens[next].line_start and depth == 0 and not goes_on {
+            break;
+        }
+        goes_on = False;
+        match tokens[next].kind {
+            TokenKind.Ident(name) => { names.append(name); }
+            TokenKind.LParen => { depth += 1; }
+            TokenKind.RParen => { depth -= 1; }
+            TokenKind.Comma | TokenKind.Mut => { goes_on = True; }
+            TokenKind.Colon | TokenKind.Eq => {
+                if depth <= 0 {
+                    break;
+                }
+            }
+            TokenKind.Let | TokenKind.Const | TokenKind.Semi | TokenKind.LBrace | TokenKind.RBrace => { break; }
+            _ => {}
+        }
+    }
+    return names;
+}
+
+# Whether a statement that begins with the token `at` declares something wherever it is, as with a
+# `let` or in `a: int`. The parser looks for these when it has lost its way. No statement begins
+# with two words in a row either, as in `class a`.
+fn says_name(tokens: list<Token>, at: int) -> bool {
+    match tokens[at].kind {
+        TokenKind.Let => { return True; }
+        TokenKind.Ident(name) => { return name == "def" or has_colon(tokens, at) or has_word(tokens, at + 1); }
+        _ => { return False; }
+    }
+}
+
+# Whether the token `at` is a word, and none of the language.
+fn has_word(tokens: list<Token>, at: int) -> bool {
+    match tokens[at].kind {
+        TokenKind.Ident(_) | TokenKind.Mut => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Whether a colon comes after the token `at`, in whatever line, as in `a: int = 1`.
+fn has_colon(tokens: list<Token>, at: int) -> bool {
+    match tokens[min(at + 1, len(tokens) - 1)].kind {
+        TokenKind.Colon => { return True; }
+        _ => { return False; }
     }
 }
 
 # The names that a statement gives which begins with the token `at`, as `a: int = 1;`, `a, b = c;`,
-# or `let (a, b) = c;`, or the one after a word that means nothing here, as in `class a`. The parser
-# takes the first of these for a constant wherever it is, also if the colon is in another line. In a
-# line that `is_inner` there are no others.
-fn stated_by(tokens: list<Token>, at: int, is_inner: bool) -> list<str> {
-    let mut is_let = False;
+# or `let (a, b) = c;`, or those after a word that means nothing here, as in `class a`.
+fn stated_by(tokens: list<Token>, at: int) -> list<str> {
     match tokens[at].kind {
-        TokenKind.Let => { is_let = True; }
+        TokenKind.Let => { return named_by(tokens, at + 1); }
         TokenKind.Ident(name) => {
-            match tokens[at + 1].kind {
-                TokenKind.Colon => { return [name]; }
-                _ => {}
+            if has_colon(tokens, at) {
+                return [name];
             }
         }
+        TokenKind.Mut | TokenKind.LParen => {}
         _ => { return []; }
     }
-    if is_inner {
-        return [];
-    }
     let names: list<str> = [];
-    let mut next = if is_let { at + 1 } else { at };
-    while next < len(tokens) and (next == at or not tokens[next].line_start) {
+    let (mut is_word, mut depth) = (False, 0);
+    for next in range(at, len(tokens)) {
+        if next > at and tokens[next].line_start {
+            break;
+        }
         match tokens[next].kind {
             TokenKind.Ident(name) => {
-                if not is_let and next > at and units.name_at(tokens, next - 1) is not None {
-                    return [name];
+                if is_word {
+                    # What there is before the last of these words may be one of the kind.
+                    return words_from(tokens, at + 1);
                 }
                 names.append(name);
+                is_word = True;
             }
-            TokenKind.Colon | TokenKind.Eq => { return names; }
-            TokenKind.Comma => {}
-            TokenKind.Mut | TokenKind.LParen | TokenKind.RParen => {
-                if not is_let {
-                    return [];
+            TokenKind.LParen => {
+                # Nothing is given a name by a call, nor by what is in its brackets.
+                if is_word {
+                    break;
                 }
+                depth += 1;
             }
+            TokenKind.RParen => { depth -= 1; }
+            TokenKind.Comma => { is_word = False; }
+            TokenKind.Mut => {}
+            TokenKind.Eq => { return if depth == 0 { names } else { [] }; }
             _ => { break; }
         }
-        next += 1;
     }
-    return if is_let { names } else { [] };
+    return [];
 }
 
-impl Piece {
+# The words in a row from the token `at` on, which are in one line.
+fn words_from(tokens: list<Token>, at: int) -> list<str> {
+    let names: list<str> = [];
+    for next in range(at, len(tokens)) {
+        if next > at and tokens[next].line_start {
+            break;
+        }
+        match tokens[next].kind {
+            TokenKind.Ident(name) => { names.append(name); }
+            TokenKind.Mut => {}
+            _ => { break; }
+        }
+    }
+    return names;
+}
+
+# In how many bytes the line begins at which `unit` is over if a bracket is missing there.
+fn edge_of(layout: Layout, unit: Unit) -> int {
+    return if unit.is_member { layout.units[unit.root].indent } else { unit.indent };
+}
+
+impl Reader {
+    fn new(raw: bytes, tokens: list<Token>, layout: Layout) -> Self {
+        let closing = units.closing_of(tokens, layout);
+        let edges: list<int> = [];
+        let may_follow: list<bool> = [];
+        for i in range(len(layout.units)) {
+            let unit = layout.units[i];
+            let (mut edge, mut follows) = (-1, False);
+            if unit.outer >= 0 {
+                (edge, follows) = (edges[unit.outer], may_follow[unit.outer]);
+            }
+            if closing.lacking[i] {
+                edge = max(edge, edge_of(layout, unit));
+                follows = follows or unit.kind == UnitKind.Function and not unit.is_member;
+            }
+            edges.append(edge);
+            may_follow.append(follows);
+        }
+        return Reader(
+            raw=raw,
+            tokens=tokens,
+            layout=layout,
+            closing=closing,
+            edges=edges,
+            may_follow=may_follow,
+            bases=[0 for _ in layout.units],
+            brackets=Brackets.new(),
+            layers=[Layer(braces=0, closed=0, last=-1, has_params=False)],
+            unit=-1,
+            edge=-1,
+            is_past=False,
+            passed=[False for _ in layout.units],
+            is_head=False,
+            takes_all=False,
+            is_header=False,
+            line=0,
+            block=-1,
+            found=[],
+        );
+    }
+
+    # The token `at` is in another unit than the one before, or in none.
+    fn change_unit(self, at: int, owner: int) {
+        let all = self.layout.units;
+        if self.unit >= 0 {
+            self.passed[self.unit] = self.is_past;
+        }
+        while self.unit >= 0 and all[self.unit].end <= at {
+            let outer = all[self.unit].outer;
+            if outer >= 0 {
+                self.bases[outer] = min(self.bases[outer], self.bases[self.unit]);
+            }
+            self.unit = outer;
+        }
+        if self.unit < 0 {
+            # No bracket before that is closed in there. But the braces of the file may say that
+            # there is one around it, if the lines do not.
+            self.brackets = Brackets.new();
+            self.layers = [Layer(braces=0, closed=0, last=-1, has_params=False)];
+            if owner >= 0 and all[owner].is_member {
+                self.brackets.follow(TokenKind.LBrace, -1);
+                self.layers.append(Layer(braces=1, closed=1, last=0, has_params=False));
+            }
+        }
+        if owner != self.unit {
+            let last = self.layers[self.brackets.len()].last;
+            let base = if all[owner].is_member and last >= 0 { last } else { self.brackets.len() };
+            self.bases[owner] = base;
+            self.passed[owner] = self.unit >= 0 and self.passed[self.unit];
+        }
+        self.unit = owner;
+        self.is_past = owner >= 0 and self.passed[owner];
+        (self.line, self.block) = (0, -1);
+        self.takes_all = self.takes_all and self.is_head;
+        let mut edge = -1;
+        if owner >= 0 {
+            edge = self.edges[owner];
+        } else if self.is_open_between(at) {
+            edge = 0;
+        }
+        self.edge = edge;
+    }
+
+    # Whether a bracket is not closed between the units, from the token `at` on.
+    fn is_open_between(self, at: int) -> bool {
+        let found = Brackets.new();
+        let mut next = at;
+        while next < len(self.tokens) and self.layout.owners[next] < 0 {
+            found.follow(self.tokens[next].kind, next);
+            next += 1;
+        }
+        return found.len() > 0;
+    }
+
+    fn base(self) -> int {
+        return if self.unit < 0 { 0 } else { self.bases[self.unit] };
+    }
+
+    # How many `{` are open in the unit, or how many of those that are closed later.
+    fn braces(self, only_closed: bool) -> int {
+        let (all, before) = (self.layers[self.brackets.len()], self.layers[self.base()]);
+        return if only_closed { all.closed - before.closed } else { all.braces - before.braces };
+    }
+
+    # Whether the line that begins with the token `at` may be in no declaration any more.
+    fn is_low(self, at: int) -> bool {
+        return self.edge >= 0 and units.indent_of(self.raw, self.tokens[at].span[1]) <= self.edge;
+    }
+
+    # Whether a declaration here is one of the file.
+    fn is_outside(self, at: int) -> bool {
+        if self.is_head or self.braces(False) == 0 {
+            return True;
+        }
+        match self.tokens[at].kind {
+            TokenKind.Fn => { return self.is_past or self.edge >= 0 and (self.unit < 0 or self.may_follow[self.unit]); }
+            _ => { return self.edge >= 0; }
+        }
+    }
+
     # The token `at` is the first one of its line, and in no brackets.
     fn begin_line(self, at: int) {
         let indent = units.indent_of(self.raw, self.tokens[at].span[1]);
@@ -115,139 +351,145 @@ impl Piece {
             }
         }
         self.line = indent;
-        let owner = self.layout.owners[at];
-        self.is_inner = owner >= 0 and indent > edge_of(self.layout, self.layout.units[owner]);
     }
 
-    # Whether a declaration here is one of the file.
-    fn is_outside(self, at: int) -> bool {
-        if self.brackets.counts[3] == 0 {
+    # Whether the statement that begins with the token `at` is in no declaration.
+    fn is_stated(self, at: int) -> bool {
+        let begins_line = self.tokens[at].line_start or at == 0;
+        if not begins_line {
+            match self.tokens[at - 1].kind {
+                TokenKind.Semi | TokenKind.RBrace => {}
+                _ => { return False; }
+            }
+        }
+        let is_name = units.name_at(self.tokens, at) is not None;
+        let is_param = is_name and self.layers[self.brackets.len()].has_params;
+        let is_outside = self.braces(False) == 0 or self.is_past and begins_line;
+        if is_outside and says_name(self.tokens, at) and not is_param {
             return True;
         }
-        match self.tokens[at].kind {
-            TokenKind.Fn => { return self.is_open and self.may_follow; }
-            _ => { return self.is_open; }
+        if self.brackets.len() == self.base() {
+            # Further right than the declaration that it is in, it is not over yet. A bracket may be
+            # missing or too much before.
+            return self.block < 0 and (self.unit < 0 or self.line <= edge_of(self.layout, self.layout.units[self.unit]));
         }
-    }
-
-    # Whether the token `at` begins a statement that is in no declaration.
-    fn begins_statement(self, at: int) -> bool {
-        let token = self.tokens[at];
-        if self.brackets.len() > 0 {
-            return self.is_open
-            and token.line_start
-            and units.indent_of(self.raw, token.span[1]) <= self.edge;
-        }
-        if self.block >= 0 {
+        if not begins_line {
             return False;
         }
-        if token.line_start or at == 0 {
+        if self.is_low(at) {
             return True;
         }
-        match self.tokens[at - 1].kind {
-            TokenKind.Semi | TokenKind.RBrace => { return True; }
-            _ => { return False; }
-        }
+        # Nothing in a body begins like that, but a field does.
+        let is_type = self.unit >= 0 and self.layout.units[self.unit].kind == UnitKind.Type;
+        return is_name and has_colon(self.tokens, at) and not is_param and not is_type and self.braces(True) == 0;
     }
 
-    # Looks at the token `at`, and takes the names from there if it is one that goes.
-    fn follow(self, at: int, goes: bool) {
-        if self.tokens[at].line_start and self.brackets.len() == 0 {
-            self.begin_line(at);
+    # Looks at the token `at`, where the parser begins a declaration or not.
+    fn follow(self, at: int, is_begun: bool) {
+        let owner = self.layout.owners[at];
+        if at == 0 or owner != self.unit {
+            self.change_unit(at, owner);
         }
-        let mut found: list<str> = [];
-        let declared = declared_by(self.tokens, at);
-        if declared is not None {
-            self.takes_all = False;
-            if self.is_outside(at) {
-                found = [declared];
-            }
-        } else if self.begins_statement(at) {
-            found = stated_by(self.tokens, at, self.is_inner);
+        if is_begun {
+            (self.is_head, self.takes_all, self.is_header) = (True, False, False);
         }
         let kind = self.tokens[at].kind;
+        if self.tokens[at].line_start {
+            if self.brackets.len() == self.base() {
+                self.begin_line(at);
+            }
+            let is_first = self.unit >= 0 and self.layout.units[self.unit].first == at;
+            if not self.is_past and not is_first and units.bracket(kind) >= 0 {
+                self.is_past = self.is_low(at);
+            }
+        }
+        let (mut names, mut is_item) = (declared_by(self.tokens, at), True);
+        if len(names) > 0 {
+            self.takes_all = False;
+            if not self.is_outside(at) {
+                names = [];
+            }
+        } else if is_begun or self.is_stated(at) {
+            names = stated_by(self.tokens, at);
+            is_item = has_colon(self.tokens, at);
+        }
         match kind {
+            TokenKind.Fn => { self.is_header = True; }
             TokenKind.Import | TokenKind.Pub => { self.takes_all = self.is_outside(at); }
-            TokenKind.Semi | TokenKind.LParen | TokenKind.LBrace => { self.takes_all = False; }
+            TokenKind.LParen | TokenKind.LBrace => { (self.takes_all, self.is_head) = (False, False); }
+            TokenKind.Semi => {
+                (self.takes_all, self.is_head, self.is_header) = (False, False, False);
+            }
             TokenKind.Ident(name) => {
                 if self.takes_all {
-                    found.append(name);
+                    self.found.append(Declared(at=at, name=name, is_item=True));
                 }
             }
             _ => {}
         }
-        self.brackets.follow(kind, at);
-        if goes {
-            for name in found {
-                self.names.append(name);
+        for name in names {
+            self.found.append(Declared(at=at, name=name, is_item=is_item));
+        }
+        self.follow_bracket(at);
+    }
+
+    fn follow_bracket(self, at: int) {
+        let shape = units.bracket(self.tokens[at].kind);
+        if shape == 0 {
+            return;
+        }
+        let before = self.brackets.len();
+        self.brackets.follow(self.tokens[at].kind, at);
+        while len(self.layers) > self.brackets.len() + 1 {
+            let _ = self.layers.pop();
+        }
+        if self.brackets.len() > before {
+            let (below, is_closed) = (self.layers[before], self.closing.closed[at]);
+            let has_params = shape == 1 and self.is_header and is_closed;
+            let layer = Layer(braces=below.braces, closed=below.closed, last=below.last, has_params=has_params);
+            if shape == 3 {
+                (layer.braces, layer.last) = (below.braces + 1, before);
+                if is_closed {
+                    layer.closed += 1;
+                }
             }
+            self.layers.append(layer);
+            self.is_header = False;
+        }
+        if self.unit >= 0 {
+            self.bases[self.unit] = min(self.bases[self.unit], self.brackets.len());
         }
     }
 }
 
-# In how many bytes the line begins at which `unit` is over if a bracket is missing there.
-fn edge_of(layout: Layout, unit: Unit) -> int {
-    return if unit.is_member { layout.units[unit.root].indent } else { unit.indent };
-}
-
-# The names of the file that `raw` is from the tokens from `first` up to, but without, `end`. They
-# are all in `unit`, or in no declaration.
+# The names that the file `raw` has from its tokens from `first` up to, but without, `end`, in their
+# order. No unit is around `first`. The parser begins declarations at the bytes `begins`, which are
+# in order as well.
 pub fn names_in(
     raw: bytes,
     tokens: list<Token>,
     layout: Layout,
-    unit: Unit | None,
+    begins: list<int>,
     first: int,
     end: int,
-) -> list<str> {
-    let (mut start, mut until, mut edge, mut may_follow) = (first, end, 0, True);
-    let brackets = Brackets.new();
-    if unit is not None {
-        (start, until, edge) = (unit.first, unit.end, edge_of(layout, unit));
-        may_follow = unit.kind == UnitKind.Function and not unit.is_member;
-        if unit.is_member {
-            brackets.follow(TokenKind.LBrace, -1);
+) -> list<Declared> {
+    let reader = Reader.new(raw, tokens, layout);
+    let mut next = 0;
+    for at in range(first, end) {
+        let start = tokens[at].span[1];
+        while next < len(begins) and begins[next] < start {
+            next += 1;
         }
+        reader.follow(at, next < len(begins) and begins[next] == start);
     }
-    let piece = Piece(
-        raw=raw,
-        tokens=tokens,
-        layout=layout,
-        is_open=units.brackets_in(tokens, start, until).len() > 0,
-        edge=edge,
-        may_follow=may_follow,
-        brackets=brackets,
-        names=[],
-        takes_all=False,
-        line=0,
-        block=-1,
-        is_inner=False,
-    );
-    for at in range(start, end) {
-        piece.follow(at, at >= first);
-    }
-    return piece.names;
-}
-
-# The names that `module` gives, where the parser has understood them. It goes on after some
-# mistakes, as after a constant without `const`, and what it has understood then is a name, too.
-pub fn given_by(module: Module) -> list<Ident> {
-    let names = [item.binding() for item in module.imports];
-    for item in module.items {
-        match item {
-            # What it is for has its name from elsewhere.
-            Item.Impl(_) => {}
-            _ => { names.append(item.name()); }
-        }
-    }
-    return names;
+    return reader.found;
 }
 
 # Whether something is declared by one of the tokens from `first` up to, but without, `end`,
 # wherever that is.
 pub fn is_any_in(tokens: list<Token>, first: int, end: int) -> bool {
     for at in range(first, end) {
-        if declared_by(tokens, at) is not None {
+        if len(declared_by(tokens, at)) > 0 {
             return True;
         }
         match tokens[at].kind {
