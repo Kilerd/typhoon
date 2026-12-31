@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, it } from "node:test";
+import { after, afterEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LanguageClient, loadExtension, makeEditor } from "./stub.mjs";
+import { Editor } from "./editor.mjs";
+import { LanguageClient, loadWithStandIn, writeScript } from "./stub.mjs";
 
-const FAKE = fileURLToPath(new URL("fake.mjs", import.meta.url));
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "typhoon-server-"));
+// All paths have a quote in them, as the directory of a checkout may have.
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "typhoon-server's-"));
+const FAKE = path.join(root, "it's fake.mjs");
+fs.copyFileSync(fileURLToPath(new URL("fake.mjs", import.meta.url)), FAKE);
 after(() => fs.rmSync(root, { recursive: true }));
 
 async function eventually(what, check) {
@@ -19,20 +22,23 @@ async function eventually(what, check) {
   assert.fail(`waited too long for ${what}`);
 }
 
+const extensions = new Set(); // those that are not closed
+afterEach(async () => {
+  for (const extension of extensions) await extension.deactivate(); // a test has failed: nothing may keep running
+  extensions.clear();
+});
+
 // An activated extension whose server is `modes[0]`, with a path for each mode of test/fake.mjs.
 function open(...modes) {
   const place = fs.mkdtempSync(path.join(root, "case-"));
   const log = path.join(place, "log");
   fs.writeFileSync(log, "");
   fs.writeFileSync(path.join(place, "release"), "");
-  const paths = modes.map((mode) => {
-    const file = path.join(place, mode || "good");
-    const command = [process.execPath, FAKE, log, path.join(place, "release"), mode].map((word) => `'${word}'`);
-    fs.writeFileSync(file, `#!/bin/sh\nexec ${command.join(" ")}\n`, { mode: 0o755 });
-    return file;
-  });
-  const editor = makeEditor({ "server.path": paths[0], entries: ["main.ty"] });
-  const extension = loadExtension(editor);
+  const paths = modes.map((mode) =>
+    writeScript(path.join(place, mode || "good"), process.execPath, FAKE, log, path.join(place, "release"), mode));
+  const editor = new Editor({ "server.path": paths[0], entries: ["main.ty"] });
+  const extension = loadWithStandIn(editor);
+  extensions.add(extension);
   const context = { subscriptions: [] };
   const server = extension.activate(context);
   const read = () => fs.readFileSync(log, "utf8").split("\n").slice(0, -1);
@@ -43,9 +49,10 @@ function open(...modes) {
     use: (file) => editor.change({ "server.path": file }),
     restart: () => editor.commands.get("typhoon.restartServer")(),
     async close() {
+      extensions.delete(extension);
       await extension.deactivate();
       for (const item of context.subscriptions) item.dispose();
-      assert.deepEqual([editor.commands.size, editor.watchers], [0, 0]);
+      assert.deepEqual(editor.books(), []);
     },
   };
 }
@@ -71,7 +78,7 @@ it("one that works, one that does not exist, and one that works again", async ()
   await eventually("the settings", () => world.editor.executed.length === 1);
   assert.deepEqual(world.editor.executed, [["workbench.action.openSettings", "typhoon.server.path"]]);
   assert.equal(world.editor.messages.length, 1);
-  assert.match(world.editor.messages[0], /ENOENT/);
+  assert.match(world.editor.messages[0][0], /ENOENT/);
   world.use(world.paths[0]);
   assert.equal(await world.ready(), 3);
   const third = world.server.state.pid;
@@ -105,10 +112,9 @@ it("one that refuses to work and stays", async () => {
   await assert.rejects(world.ready(), /the server said no/);
   assert.equal(world.server.state.isUsable, false);
   assert.deepEqual(world.read(), [`start ${world.server.state.pid}`]);
-  const refused = LanguageClient.all.at(-1);
   world.use(world.paths[1]);
   assert.equal(await world.ready(), 2);
-  assert.equal(refused.close.handled, true, "no message: it is the extension that ended it");
+  assert.equal(world.editor.messages.length, 1, "none about the end: it is the extension that ended it");
   await world.close();
   assert.equal(headToTail(world.read()).length, 2);
 });
@@ -122,9 +128,8 @@ it("one that closes its output and stays", async () => {
   await assert.rejects(world.ready(), /the server has stopped/);
   assert.deepEqual(world.read(), [`start ${pid}`]);
   assert.equal(world.server.state.gen, 1, "it does not start again by itself");
-  const { close } = LanguageClient.all.at(-1);
-  assert.equal(close.handled, false);
-  assert.match(close.message, /Typhoon: Restart Language Server/);
+  assert.equal(world.editor.messages.length, 1);
+  assert.match(world.editor.messages[0][0], /Typhoon: Restart Language Server/);
   await world.restart();
   assert.equal(await world.ready(), 2);
   await world.close();
@@ -138,6 +143,7 @@ it("one that ends while a child of it keeps its output open", async () => {
   process.kill(pid, "SIGUSR2");
   await eventually("the end of the process", () => !world.server.state.isUsable);
   assert.equal(LanguageClient.all.at(-1).state, "running", "the client knows nothing of it");
+  assert.match(world.editor.messages[0][0], /Typhoon: Restart Language Server/);
   await assert.rejects(world.ready(), /the server has stopped/);
   await world.restart();
   assert.equal(await world.ready(), 2);

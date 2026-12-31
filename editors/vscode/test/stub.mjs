@@ -1,8 +1,10 @@
-// Runs the compiled extension in Node: stand-ins for the parts of `vscode` and of the client library that it uses.
+// Runs the compiled extension in Node, in the editor of test/editor.mjs, with the client library or a stand-in for it.
+import fs from "node:fs";
 import Module, { createRequire } from "node:module";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const EXTENSION = fileURLToPath(new URL("../out/extension.js", import.meta.url));
+const OUT = fileURLToPath(new URL("../out/", import.meta.url));
 
 // Like the client of `vscode-languageclient` 12.0.0 in what matters here: it asks for the process once, in `start`;
 // it cannot be stopped before the server has answered; and when the connection breaks it asks `errorHandler`. Instead
@@ -55,58 +57,37 @@ export class LanguageClient {
   }
 }
 
-export function makeEditor(settings) {
-  const listeners = new Set();
-  const editor = { settings, commands: new Map(), messages: [], executed: [], choice: undefined, watchers: 0 };
-  editor.change = (values) => {
-    Object.assign(settings, values);
-    const affectsConfiguration = (name) => Object.keys(values).some((key) => `typhoon.${key}` === name);
-    for (const listener of listeners) listener({ affectsConfiguration });
-  };
-  editor.vscode = {
-    workspace: {
-      workspaceFolders: undefined,
-      getConfiguration: (section) => ({ get: (key) => (section === "typhoon" ? settings[key] : undefined) }),
-      onDidChangeConfiguration: (listener) => {
-        listeners.add(listener);
-        return { dispose: () => listeners.delete(listener) };
-      },
-      createFileSystemWatcher: () => {
-        editor.watchers++;
-        return { dispose: () => editor.watchers-- };
-      },
-    },
-    commands: {
-      registerCommand: (name, run) => {
-        editor.commands.set(name, run);
-        return { dispose: () => editor.commands.delete(name) };
-      },
-      executeCommand: async (...command) => void editor.executed.push(command),
-    },
-    window: {
-      createOutputChannel: () => ({ dispose: () => undefined }),
-      showErrorMessage: async (message) => {
-        editor.messages.push(message);
-        return editor.choice;
-      },
-    },
-  };
-  return editor;
+// A shell script that becomes the program with these arguments.
+export function writeScript(file, ...words) {
+  const quoted = words.map((word) => `'${word.replaceAll("'", `'\\''`)}'`);
+  fs.writeFileSync(file, `#!/bin/sh\nexec ${quoted.join(" ")}\n`, { mode: 0o755 });
+  return file;
 }
 
-// A fresh copy of the extension in this editor, not activated yet.
-export function loadExtension({ vscode }) {
+const standIn = {
+  LanguageClient,
+  State: { Running: "running" },
+  ErrorAction: { Continue: 1, Shutdown: 2 },
+  CloseAction: { DoNotRestart: 1, Restart: 2 },
+};
+const require = createRequire(import.meta.url);
+
+// A fresh copy of the extension in this editor, not activated yet, and the client library that it uses: `library`, or
+// a fresh copy of the real one.
+export function loadExtension({ vscode }, library) {
   const load = Module._load;
-  const client = { LanguageClient, ErrorAction: { Continue: 1, Shutdown: 2 }, CloseAction: { DoNotRestart: 1, Restart: 2 } };
   Module._load = (name, ...rest) => {
     if (name === "vscode") return vscode;
-    return name === "vscode-languageclient/node" ? client : load(name, ...rest);
+    return library && name === "vscode-languageclient/node" ? library : load(name, ...rest);
   };
   try {
-    const require = createRequire(import.meta.url);
-    delete require.cache[EXTENSION];
-    return require(EXTENSION);
+    for (const file of Object.keys(require.cache)) {
+      if (file.startsWith(OUT) || file.includes("/node_modules/vscode-languageclient/")) delete require.cache[file];
+    }
+    return [require(path.join(OUT, "extension.js")), library ?? require("vscode-languageclient/node")];
   } finally {
     Module._load = load;
   }
 }
+
+export const loadWithStandIn = (editor) => loadExtension(editor, standIn)[0];

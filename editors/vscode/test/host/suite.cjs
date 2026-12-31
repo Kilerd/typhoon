@@ -4,17 +4,19 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vscode = require("vscode");
-const { Extension, eventually, file, lines, position, read, requests, run, sleep, within } = require("./tools.cjs");
+const { Extension, eventually, file, lines, position, read, run, sleep, within } = require("./tools.cjs");
 
 const { HOST_SOURCES } = process.env; // the standard library of the repository
+const FAKE = path.join(__dirname, "fake.sh");
+const REAL = path.join(__dirname, "server.sh");
 const standard = (name) => vscode.Uri.parse(`typhoon-std:///std/${name}`);
 const main = () => vscode.workspace.openTextDocument(vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, "main.ty"));
 
-async function askText(name) {
-  const before = requests("workspace/textDocumentContent");
+async function askText(extension, name) {
+  const before = extension.requests("workspace/textDocumentContent");
   const document = await vscode.workspace.openTextDocument(standard(name));
   assert.equal(document.getText(), fs.readFileSync(path.join(HOST_SOURCES, name), "utf8"));
-  assert.equal(requests("workspace/textDocumentContent"), before + 1, "it came from the server");
+  assert.equal(extension.requests("workspace/textDocumentContent"), before + 1, "it came from the server");
   return document;
 }
 
@@ -41,8 +43,8 @@ const realServer = {
     const places = await vscode.commands.executeCommand("vscode.executeDefinitionProvider", document.uri, at);
     assert.deepEqual(places.map((place) => (place.uri ?? place.targetUri).toString()), [standard("json.ty").toString()]);
   },
-  async "shows its text"() {
-    await askText("json.ty");
+  async "shows its text"(extension) {
+    await askText(extension, "json.ty");
   },
   async "knows its language, and does not let it be edited"() {
     const document = await vscode.workspace.openTextDocument(standard("json.ty"));
@@ -52,13 +54,13 @@ const realServer = {
     await vscode.commands.executeCommand("workbench.action.files.revert");
     assert.equal((await main()).isDirty, false);
   },
-  async "hands the standard library to the server"() {
+  async "hands the standard library to the server"(extension) {
     const document = await vscode.workspace.openTextDocument(standard("json.ty"));
-    const before = requests("textDocument/hover");
+    const before = extension.requests("textDocument/hover");
     const at = position(document, "fn hex_lower", 4);
     const hovers = await vscode.commands.executeCommand("vscode.executeHoverProvider", document.uri, at);
     assert.ok(hovers.length > 0);
-    assert.equal(requests("textDocument/hover"), before + 1);
+    assert.equal(extension.requests("textDocument/hover"), before + 1);
   },
   async "completes and renames"() {
     await complete();
@@ -78,8 +80,6 @@ const realServer = {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-const FAKE = path.join(__dirname, "fake.sh");
-const REAL = path.join(__dirname, "server.sh");
 const release = () => fs.writeFileSync(file("release"), "");
 const hold = () => fs.rmSync(file("release"), { force: true });
 
@@ -150,11 +150,15 @@ const fakeServer = {
     for (let i = 0; i < 2; i++) await assert.rejects(extension.ready(), { code: "ENOENT" });
     assert.deepEqual([extension.state.isUsable, extension.state.pid, starts()], [false, undefined, count]);
     await use(extension, "");
+    const said = extension.messages();
+    assert.equal(said.length, 1, said.join());
+    assert.match(said[0], /^No Typhoon language server: .*ENOENT/);
   },
 
   async "notices a server that closes its output, and leaves it to the user"(extension) {
     const pid = await use(extension, "hang");
     const { gen } = extension.state;
+    assert.deepEqual(extension.messages(), []);
     const count = starts();
     fs.writeFileSync(file("hang"), "");
     await eventually("the end of the connection", () => !extension.state.isUsable);
@@ -162,6 +166,9 @@ const fakeServer = {
     await sleep(5000);
     assert.deepEqual([extension.state.gen, starts(), has("exit", pid)], [gen, count, false]);
     await use(extension, "");
+    const said = extension.messages();
+    assert.equal(said.length, 1, said.join());
+    assert.match(said[0], /"Typhoon: Restart Language Server"/);
     assert.ok(has("exit", pid));
   },
 
@@ -185,6 +192,7 @@ const fakeServer = {
     await extension.ready();
     assert.ok(has("exit", Number(pid)));
     await complete();
+    assert.deepEqual(extension.messages(), [], "the user has asked for all of this");
   },
 };
 
@@ -194,9 +202,34 @@ const realAgain = {
     await extension.ready();
     assert.equal(read("overlaps"), "", "no two servers at a time");
     assert.equal(Number(lines("servers").at(-1)), extension.state.pid);
-    const entry = (await main()).uri.fsPath;
-    await eventually("the entry to be checked", () => lines("log").some((line) => line.includes(` checked Entry:${entry} `)));
-    await askText("http.ty");
+    const document = await main();
+    assert.deepEqual(await extension.entries(document), [document.uri.fsPath]);
+    await askText(extension, "http.ty");
+  },
+  async "keeps nothing of the servers before"(extension) {
+    await vscode.window.showTextDocument(await main());
+    await extension.restart();
+    await extension.ready();
+    const { text } = extension.books;
+    const expected = ["tabGroups.onDidChangeTabs 1", "workspace.onDidOpenTextDocument 2"];
+    for (const name of expected) assert.ok(text.includes(name), `${name} in ${text.join(", ")}`);
+    for (let i = 0; i < 3; i++) {
+      await extension.restart();
+      await extension.ready();
+      assert.deepEqual(extension.books.text, text, `after ${i + 1} restarts`);
+    }
+    let failed;
+    for (let i = 0; i < 3; i++) {
+      await extension.set("server.path", file(`nothing-${i}`));
+      await assert.rejects(extension.ready(), { code: "ENOENT" });
+      assert.deepEqual(extension.books.text, (failed ??= extension.books.text), `after ${i + 1} failures`);
+    }
+    await extension.set("server.path", REAL);
+    await extension.ready();
+    assert.deepEqual(extension.books.text, text);
+    const said = extension.messages();
+    assert.equal(said.length, 3, said.join());
+    for (const message of said) assert.match(message, /^No Typhoon language server: .*ENOENT/);
   },
 };
 

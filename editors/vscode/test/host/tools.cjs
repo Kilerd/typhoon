@@ -1,6 +1,7 @@
 // What the suites in this directory share. They run in the extension host of VS Code.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { createRequire } = require("node:module");
 const path = require("node:path");
 const vscode = require("vscode");
 
@@ -29,8 +30,52 @@ async function within(what, promise, limit = LIMIT) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
-// How often the real server was asked for `method`.
-const requests = (method) => lines("log").filter((line) => line.startsWith(`typhoon lsp: request ${method},`)).length;
+// What the extension has registered and not disposed of, by name, and the messages that it has shown, with their
+// buttons. VS Code makes a `vscode` for each extension, which the module loader gives to whoever loads it from there.
+class Books {
+  live = new Map();
+  messages = [];
+  constructor(home) {
+    const own = createRequire(path.join(home, "out", "extension.js"))("vscode");
+    assert.notEqual(own, vscode, "this is the one of the extension");
+    for (const part of ["workspace", "window", "languages", "commands"]) this.watch(part, own[part]);
+    // Its methods cannot be replaced, so the whole of it is.
+    const tabGroups = Object.create(own.window.tabGroups);
+    this.watch("tabGroups", tabGroups, own.window.tabGroups);
+    Object.defineProperty(own.window, "tabGroups", { configurable: true, get: () => tabGroups });
+  }
+  watch(part, target, from = target) {
+    for (const name of Object.keys(from)) {
+      let value;
+      if (/^(on|register|create)[A-Z]/.test(name)) value = this.counted(`${part}.${name}`, from[name]);
+      else if (/^show\w+Message$/.test(name)) value = this.noted(from[name]);
+      if (value) Object.defineProperty(target, name, { configurable: true, writable: true, value });
+    }
+  }
+  counted(name, make) {
+    return (...args) => {
+      const made = make(...args);
+      const { dispose } = made;
+      let isOver = false;
+      this.live.set(name, (this.live.get(name) ?? 0) + 1);
+      const end = () => {
+        if (!isOver) this.live.set(name, this.live.get(name) - 1);
+        isOver = true;
+        return dispose.call(made);
+      };
+      return Object.defineProperty(made, "dispose", { value: end });
+    };
+  }
+  noted(show) {
+    return (...args) => {
+      this.messages.push(args);
+      return show(...args);
+    };
+  }
+  get text() {
+    return [...this.live].filter(([, count]) => count !== 0).map(([name, count]) => `${name} ${count}`).toSorted();
+  }
+}
 
 // The extension, and the settings that were written last. `ready` is the barrier: every change and command has come
 // back, and the generation for exactly these settings can be used. A notification that is late after that finds
@@ -39,17 +84,39 @@ class Extension {
   static async activate(document) {
     const extension = vscode.extensions.getExtension("kilerd.typhoon");
     assert.ok(extension, "the extension is installed");
+    const books = new Books(extension.extensionPath);
     await vscode.window.showTextDocument(document);
     await eventually("the extension to be activated by the document", () => extension.isActive);
     const config = vscode.workspace.getConfiguration("typhoon");
-    return new Extension(extension.exports, [config.get("server.path"), config.get("entries")]);
+    return new Extension(extension.exports, [config.get("server.path"), config.get("entries")], books);
   }
-  constructor(api, settings) {
+  constructor(api, settings, books) {
     this.api = api;
     this.settings = settings;
+    this.books = books;
   }
   get state() {
     return this.api.state;
+  }
+  // The log of the real server that runs now.
+  get log() {
+    return lines(`log-${this.state.pid}`);
+  }
+  // How often it was asked for `method`.
+  requests(method) {
+    return this.log.filter((line) => line.startsWith(`typhoon lsp: request ${method},`)).length;
+  }
+  // The entries that it has checked. The question comes back when every check that was to be done is done, and the
+  // server writes the log before it answers.
+  async entries(document) {
+    const { gen } = this.state;
+    const before = this.requests("textDocument/references");
+    const question = [document.uri, position(document, "fn main", 3)];
+    await vscode.commands.executeCommand("vscode.executeReferenceProvider", ...question);
+    const found = this.log.map((line) => / checked Entry:(.*?) from /.exec(line)?.[1]).filter(Boolean);
+    assert.equal(this.requests("textDocument/references"), before + 1, "it was this server that was asked");
+    assert.equal(this.state.gen, gen);
+    return [...new Set(found)].toSorted();
   }
   // Starts with the setting; what it returns is done when it has been written.
   set(name, value) {
@@ -61,6 +128,10 @@ class Extension {
   }
   ready(limit = LIMIT) {
     return within("the server", this.api.ready(JSON.stringify(this.settings)), limit);
+  }
+  // The texts of the messages since the last call.
+  messages() {
+    return this.books.messages.splice(0).map(([text]) => text);
   }
 }
 
@@ -85,4 +156,4 @@ function position(document, needle, skip = 0) {
   return document.positionAt(offset + skip);
 }
 
-module.exports = { Extension, directory, eventually, file, lines, position, read, requests, run, sleep, within };
+module.exports = { Extension, directory, eventually, file, lines, position, read, run, sleep, within };

@@ -3,7 +3,8 @@
 // `typhoon-std:`), so there is no code for any of these here.
 import { spawn, type ChildProcess } from "node:child_process";
 import * as vscode from "vscode";
-import { CloseAction, ErrorAction, LanguageClient, type LanguageClientOptions } from "vscode-languageclient/node";
+import { CloseAction, ErrorAction, State, type LanguageClientOptions } from "vscode-languageclient/node";
+import { Client } from "./client";
 import { Lifecycle, Process, until, type Run } from "./lifecycle";
 
 const STOPPED = 'The Typhoon language server has stopped. The command "Typhoon: Restart Language Server" starts it again.';
@@ -18,10 +19,16 @@ function readSettings(): string {
   return JSON.stringify([config.get<string>("server.path") || "typhoon", config.get<string[]>("entries") ?? []]);
 }
 
+// There is one message for each generation at most: this one when it does not start, or the next one when it ends by
+// itself later. A server that the extension stops is not worth any.
 async function report(error: unknown): Promise<void> {
   const why = error instanceof Error ? error.message : String(error);
   const choice = await vscode.window.showErrorMessage(`No Typhoon language server: ${why}`, "Open Settings");
   if (choice) await vscode.commands.executeCommand("workbench.action.openSettings", "typhoon.server.path");
+}
+
+async function reportEnd(log: vscode.LogOutputChannel): Promise<void> {
+  if (await vscode.window.showErrorMessage(STOPPED, "Go to Output")) log.show(true);
 }
 
 // One server process with its client. The client library would restart the server by itself, and its `stop` neither
@@ -29,43 +36,57 @@ async function report(error: unknown): Promise<void> {
 class Server implements Run {
   readonly ready: Promise<void>;
   isUsable = true;
+  private isUp = false; // it has been ready once
   private stopping = false;
   private giveUp!: (reason: Error) => void;
+  private started!: Promise<void>; // the client is done with starting, one way or the other
   private child: ChildProcess | undefined; // the client gets one process, once
   private process: Process | undefined;
   private readonly watcher = vscode.workspace.createFileSystemWatcher("**/*.ty");
-  private readonly client: LanguageClient;
+  private readonly client: Client;
 
   get pid() {
     return this.child?.pid;
   }
 
-  constructor(settings: string, outputChannel: vscode.LogOutputChannel) {
+  constructor(settings: string, private readonly log: vscode.LogOutputChannel) {
     const [command, entries] = JSON.parse(settings) as [string, string[]];
     const options: LanguageClientOptions = {
       documentSelector: SCHEMES.map((scheme) => ({ scheme, language: "typhoon" })),
       synchronize: { fileEvents: this.watcher },
       initializationOptions: { entries },
-      outputChannel,
+      outputChannel: log,
+      initializationFailedHandler: () => false, // the library would show its own message, and offer to try again
       errorHandler: {
-        error: () => ({ action: ErrorAction.Continue }),
+        // A pipe that failed once does not recover, and what comes after a broken message cannot be told apart.
+        error: (error) => {
+          this.retire(error);
+          return { action: ErrorAction.Shutdown };
+        },
         closed: () => {
           this.retire();
-          return { action: CloseAction.DoNotRestart, message: STOPPED, handled: this.stopping };
+          return { action: CloseAction.DoNotRestart };
         },
       },
     };
-    this.client = new LanguageClient("typhoon", "Typhoon", () => this.launch(command), options);
+    this.client = Client.create("typhoon", "Typhoon", () => this.launch(command), options);
+    this.client.isAtWork = () => this.isUp && this.isUsable;
     this.ready = new Promise((resolve, reject) => {
       this.giveUp = reject;
-      this.client.start().then(resolve, (error) => this.retire(error));
+      const done = () => {
+        this.isUp = this.isUsable;
+        resolve();
+      };
+      this.started = this.client.start().then(done, (error) => this.retire(error));
     });
   }
 
   // This generation cannot be used any more. One that was ready stays so; `isUsable` tells.
   private retire(why = new Error("the server has stopped")): void {
+    if (!this.isUsable) return;
     this.isUsable = false;
     this.giveUp(why);
+    if (this.isUp && !this.stopping) reportEnd(this.log).catch(() => undefined);
   }
 
   // The client may ask late, when this generation has been given up already.
@@ -87,10 +108,15 @@ class Server implements Run {
     this.stopping = true;
     this.retire();
     this.watcher.dispose();
+    // The client has its answer, but is still registering what the server can do. Stopped now, it would go on with that
+    // and never take it back.
+    if (this.client.state === State.Running) await until(this.started, start + 2000);
     const goodbye = (async () => this.client.dispose())().catch(() => undefined);
     await until(goodbye, start + 2000);
     this.child?.stdin?.end(); // a server that was never connected ends when it reads the end of its input
-    return this.process?.end(start + 2000, start + 4000) ?? true;
+    const isGone = (await this.process?.end(start + 2000, start + 4000)) ?? true;
+    this.client.release();
+    return isGone;
   }
 }
 
@@ -107,6 +133,8 @@ export function activate(context: vscode.ExtensionContext) {
         void servers.changed();
       }
     }),
+    // The server is told about the folders once, when it starts. A change of the first one starts the extension again.
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void servers.restart()),
   );
   void servers.restart();
   return {

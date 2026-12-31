@@ -389,6 +389,7 @@ jobs:
         run: |
           node --test test/lifecycle.mjs
           node --test test/server.mjs
+          node --test test/client.mjs
 
       - name: Test the scopes of the grammar
         run: npx vscode-tmgrammar-test 'test/grammar/*.ty'

@@ -5,17 +5,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { LanguageClient, loadExtension, makeEditor } from "./stub.mjs";
+import { Editor } from "./editor.mjs";
+import { LanguageClient, loadWithStandIn } from "./stub.mjs";
 
-const LIMIT = 2 * 1024 * 1024;
+const LIMIT = 2 * 1024 * 1024; // for the whole archive when it is unpacked
 const here = fileURLToPath(new URL("..", import.meta.url));
 const [vsix] = process.argv.slice(2);
 assert.ok(vsix, "usage: node test/manifest.mjs FILE.vsix");
 
 const read = (...names) => fs.readFileSync(path.join(...names), "utf8");
+// Everything in `directory` that is not a directory itself.
 const list = (directory) =>
   fs.readdirSync(directory, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
+    .filter((entry) => !entry.isDirectory())
     .map((entry) => path.relative(directory, path.join(entry.parentPath, entry.name)))
     .toSorted();
 
@@ -32,45 +34,52 @@ function checkManifest(manifest) {
   assert.equal(manifest.contributes.grammars[0].scopeName, "source.typhoon");
 }
 
-function checkFiles(root, manifest) {
-  const files = list(root);
-  const { languages, grammars } = manifest.contributes;
-  const named = [manifest.main, languages[0].configuration, grammars[0].path].map((name) => path.normalize(name));
-  const expected = ["package.json", "readme.md", "LICENSE.txt", "out/lifecycle.js", ...named];
-  assert.deepEqual(files.filter((name) => !name.startsWith("node_modules/")), expected.toSorted());
-  assert.equal(read(root, "LICENSE.txt"), read(here, "../../LICENSE"), "the licence of the repository");
-
-  const size = files.reduce((sum, name) => sum + fs.statSync(path.join(root, name)).size, 0);
-  assert.ok(size <= LIMIT, `${size} bytes when unpacked`);
-
-  // Exactly the packages that the lock file has for running the extension, and no others.
+// The files of the installed packages that the extension needs when it runs, as `.vscodeignore` picks them. `npm ci` has
+// checked each package against the hash in the lock file.
+const PICKED = /(^|\/)(package\.json|(LICENSE|License|license)[^/]*)$|\.js$/;
+function dependencies() {
   const locked = Object.entries(JSON.parse(read(here, "package-lock.json")).packages);
-  const wanted = locked.filter(([name, { dev }]) => name !== "" && !dev).map(([name, { version }]) => `${name} ${version}`);
-  const packed = files.filter((name) => /^(node_modules\/(@[^/]+\/)?[^/]+\/)+package\.json$/.test(name));
-  assert.deepEqual(
-    packed.map((name) => `${path.dirname(name)} ${JSON.parse(read(root, name)).version}`).toSorted(),
-    wanted.toSorted(),
-  );
-  return { size, count: files.length };
+  const wanted = locked.filter(([name, { dev }]) => name !== "" && !dev);
+  assert.notEqual(wanted.length, 0);
+  return wanted.flatMap(([name, { version }]) => {
+    assert.equal(JSON.parse(read(here, name, "package.json")).version, version, `${name} is the one of the lock file`);
+    const files = list(path.join(here, name)).filter((file) => !file.startsWith("node_modules/") && PICKED.test(file));
+    return files.map((file) => path.join(name, file));
+  });
 }
 
-function checkCode(root) {
-  const compiled = list(path.join(here, "out"));
-  assert.deepEqual(list(path.join(root, "out")), compiled);
-  for (const name of compiled) {
-    const [packed, last] = [root, here].map((directory) => fs.readFileSync(path.join(directory, "out", name)));
-    assert.ok(packed.equals(last), `out/${name} is the one that was compiled last`);
+// The archive has exactly these files, each once, and those of ours are the ones that are here.
+function checkFiles(root, names, manifest) {
+  const { languages, grammars } = manifest.contributes;
+  const same = [languages[0].configuration, grammars[0].path].map((name) => path.normalize(name));
+  same.push(...list(path.join(here, "out")).map((name) => `out/${name}`), ...dependencies());
+  assert.ok(same.includes(path.normalize(manifest.main)));
+  const renamed = { "package.json": "package.json", "readme.md": "README.md", "LICENSE.txt": "LICENSE" };
+  const ours = [...Object.keys(renamed), ...same].map((name) => `extension/${name}`);
+  assert.deepEqual(names.toSorted(), ["[Content_Types].xml", "extension.vsixmanifest", ...ours].toSorted());
+  assert.deepEqual(list(root), names.toSorted(), "what was unpacked");
+
+  for (const name of [...same, ...Object.keys(renamed)]) {
+    const packed = fs.readFileSync(path.join(root, "extension", name));
+    assert.ok(packed.equals(fs.readFileSync(path.join(here, renamed[name] ?? name))), `${name} is the one that is here`);
   }
-  // The client library has a provider for the documents of the server. A second one would answer in its place.
-  for (const [directory, names] of [["src", list(path.join(here, "src"))], ["out", compiled]]) {
-    for (const name of names) {
+  assert.equal(read(here, "LICENSE"), read(here, "../../LICENSE"), "the licence of the repository");
+  const size = names.reduce((sum, name) => sum + fs.statSync(path.join(root, name)).size, 0);
+  assert.ok(size <= LIMIT, `${size} bytes when unpacked`);
+  return size;
+}
+
+// The client library has a provider for the documents of the server. A second one would answer in its place.
+function checkCode() {
+  for (const directory of ["src", "out"]) {
+    for (const name of list(path.join(here, directory))) {
       assert.ok(!read(here, directory, name).includes("registerTextDocumentContentProvider"), `${directory}/${name}`);
     }
   }
 }
 
 async function checkSelector() {
-  const extension = loadExtension(makeEditor({ "server.path": path.join(here, "nothing") }));
+  const extension = loadWithStandIn(new Editor({ "server.path": path.join(here, "nothing") }));
   await extension.activate({ subscriptions: [] }).ready().catch(() => undefined);
   await extension.deactivate();
   const [{ options }] = LanguageClient.all;
@@ -80,14 +89,14 @@ async function checkSelector() {
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "typhoon-vsix-"));
 try {
+  const names = execFileSync("unzip", ["-Z1", path.resolve(vsix)], { encoding: "utf8" }).split("\n").slice(0, -1);
   execFileSync("unzip", ["-q", path.resolve(vsix), "-d", directory]);
-  const root = path.join(directory, "extension");
-  const manifest = JSON.parse(read(root, "package.json"));
+  const manifest = JSON.parse(read(directory, "extension/package.json"));
   checkManifest(manifest);
-  const { size, count } = checkFiles(root, manifest);
-  checkCode(root);
+  const size = checkFiles(directory, names, manifest);
+  checkCode();
   await checkSelector();
-  console.log(`${path.basename(vsix)}: ${count} files, ${size} bytes when unpacked`);
+  console.log(`${path.basename(vsix)}: ${names.length} files, ${size} bytes when unpacked`);
 } finally {
   fs.rmSync(directory, { recursive: true });
 }

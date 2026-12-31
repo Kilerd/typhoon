@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const editor = JSON.parse(fs.readFileSync(new URL("../vscode.json", import.meta.url), "utf8"));
 const LIMIT = 60_000; // for one suite, which takes about 15 seconds
-const SUITES = { suite: "one", folders: "both.code-workspace" };
+const SUITES = { suite: "one", folders: "folders.code-workspace" };
 
 const { TYPHOON, VSCODE_CACHE = path.join(os.homedir(), ".cache", "typhoon-vscode") } = process.env;
 const [vsix] = process.argv.slice(2);
@@ -73,7 +73,9 @@ function writeWorkspace(root) {
     fs.writeFileSync(path.join(root, name, "main.ty"), MAIN);
     fs.writeFileSync(path.join(root, name, "other.ty"), "fn main() {}\n");
   }
-  fs.writeFileSync(path.join(root, "both.code-workspace"), JSON.stringify({ folders: [{ path: "one" }, { path: "two" }] }));
+  fs.mkdirSync(path.join(root, "plain"));
+  const folders = ["plain", "one", "two"].map((name) => ({ path: name }));
+  fs.writeFileSync(path.join(root, "folders.code-workspace"), JSON.stringify({ folders }));
 }
 
 const FLAGS = [
@@ -117,7 +119,8 @@ async function run(suite, code, extensions, root) {
   const isDone = ended === 0 && text("result").endsWith("done\n");
   if (!isDone) {
     for (const name of ["output", "fake", "servers", "overlaps"]) console.error(`--- ${name}\n${text(name)}`);
-    console.error(`--- log\n${text("log").split("\n").slice(-60).join("\n")}\n${suite} ended with ${ended}`);
+    const last = `log-${text("servers").trim().split("\n").at(-1)}`;
+    console.error(`--- ${last}\n${text(last).split("\n").slice(-60).join("\n")}\n${suite} ended with ${ended}`);
   }
   return isDone;
 }
