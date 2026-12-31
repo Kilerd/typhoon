@@ -106,8 +106,8 @@ class Server implements Run {
   private cut(why?: Error): void {
     this.retire(why);
     this.isCut = true;
+    this.child?.stdout?.destroy(); // first: once the server sees the end of its input, it cannot answer any more
     this.child?.stdin?.destroy(); // the server ends when it reads the end of its input
-    this.child?.stdout?.destroy();
   }
 
   // The client may ask late, when this generation has been given up already.

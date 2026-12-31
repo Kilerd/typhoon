@@ -4,6 +4,7 @@ import { loadGrammar } from "./textmate.mjs";
 
 const SIZES = [10_000, 20_000];
 const ROUNDS = 7;
+const isSlow = ([short, long]) => long > 500 || long / short > 2.5;
 
 const fill = (before, unit, after = "") => (length) => {
   const text = before + unit.repeat(Math.ceil((length - before.length - after.length) / unit.length));
@@ -47,28 +48,36 @@ const SHAPES = {
 
 const grammar = await loadGrammar();
 
-// The least of several rounds: whatever else runs on the machine only adds time.
-function measure(line) {
-  let least = Infinity;
-  for (let round = 0; round < ROUNDS; round++) {
-    const start = performance.now();
-    const { stoppedEarly } = grammar.tokenizeLine2(line, null);
-    least = Math.min(least, performance.now() - start);
-    assert.equal(stoppedEarly, false);
+// The time that this process has had, in milliseconds. It does not go on while another one has the core.
+function spent() {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+}
+
+// The least of several rounds for each line: whatever else runs on the machine only adds time. The lines take turns, and
+// while it looks slow there are more rounds, for three seconds: the machine may have been busy with one of them only.
+function measure(lines) {
+  const least = lines.map(() => Infinity);
+  const end = spent() + 3000;
+  for (let round = 0; round < ROUNDS || (isSlow(least) && spent() < end); round++) {
+    for (const [index, line] of lines.entries()) {
+      const start = spent();
+      const { stoppedEarly } = grammar.tokenizeLine2(line, null);
+      least[index] = Math.min(least[index], spent() - start);
+      assert.equal(stoppedEarly, false);
+    }
   }
   return least;
 }
 
-for (const shape of Object.values(SHAPES)) measure(shape(1000));
+for (const shape of Object.values(SHAPES)) measure([shape(1000)]);
 const failures = [];
 for (const [name, shape] of Object.entries(SHAPES)) {
-  const [short, long] = SIZES.map((size) => {
-    const line = shape(size);
-    assert.equal(line.length, size, name);
-    return measure(line);
-  });
+  const lines = SIZES.map(shape);
+  assert.deepEqual(lines.map((line) => line.length), SIZES, name);
+  const [short, long] = measure(lines);
   const ratio = long / short;
   console.log(`${long.toFixed(2).padStart(8)} ms  ${ratio.toFixed(2).padStart(5)}x  ${name}`);
-  if (long > 500 || ratio > 2.5) failures.push(name);
+  if (isSlow([short, long])) failures.push(name);
 }
 assert.deepEqual(failures, [], "too slow, or slower than the length of the line explains");

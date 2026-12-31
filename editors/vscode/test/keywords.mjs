@@ -94,16 +94,29 @@ function words(rule) {
   return unique(list.split("|"), rule);
 }
 
-// The other rules. There are no words in them, only the prefix of a literal and the letter after a backslash.
+// The other rules. There are no words in them, only the prefix of a literal and the letter after a backslash, and they
+// say of nothing that it is a word: their scopes are those of comments and literals. `capitalized` is for any name.
 const QUOTED = ["string", "bytes", "fstring", "hole", "group"].flatMap((rule) => [`${rule}-double`, `${rule}-single`]);
 const OTHERS = ["comment", "string", "escape", "escape-plain", "escape-unknown", "bytes-text", "fstring-text", "code"];
 OTHERS.push("number", "capitalized", ...QUOTED);
 assert.deepEqual(Object.keys(source).toSorted(), ["fileTypes", "name", "patterns", "repository", "scopeName"]);
 assert.deepEqual(Object.keys(source.repository).toSorted(), [...Object.keys(FORMS), ...OTHERS].toSorted(), "the rules");
+const CAPITALIZED = { name: "entity.name.type.typhoon", match: String.raw`\b[A-Z][A-Za-z0-9_]*+` };
+assert.deepEqual(source.repository.capitalized, CAPITALIZED);
+for (const pattern of [...source.patterns, ...source.repository.code.patterns]) {
+  assert.deepEqual(Object.keys(pattern), ["include"], "a rule has its place in the repository, where it has a name");
+}
 const KEYS = /^(comment|name|contentName|match|begin|end|captures|beginCaptures|endCaptures|patterns|include|\d+)$/;
+const KEYS_OF_WORDS = /^(comment|name|match|captures|\d+)$/;
+const LITERALS = ["comment", "string", "punctuation", "meta", "constant.character", "constant.numeric"];
+LITERALS.push("constant.other.format-spec", "invalid.illegal", "storage.type.string");
+const SCOPE = new RegExp(`^(${LITERALS.join("|").replaceAll(".", "\\.")})\\.[\\w.-]+$`);
 function check(rule, node) {
   for (const [key, value] of Object.entries(node)) {
-    if (!Array.isArray(node)) assert.match(key, KEYS, `the rule ${rule}`);
+    if (!Array.isArray(node)) assert.match(key, FORMS[rule] ? KEYS_OF_WORDS : KEYS, `the rule ${rule}`);
+    if (/^(name|contentName)$/.test(key) && !FORMS[rule] && rule !== "capitalized") {
+      assert.match(value, SCOPE, `the rule ${rule} is not for words`);
+    }
     if (key === "include") {
       assert.ok(value[0] === "#" && Object.hasOwn(source.repository, value.slice(1)), `the rule ${rule}: ${value}`);
     }
@@ -123,6 +136,9 @@ const same = (rules, expected) => {
 };
 
 const keywords = arms("lookup_keyword", "lexer/token.ty", "None");
+for (const [word, kind] of keywords) {
+  assert.match(kind, new RegExp(`^TokenKind\\.(Kw)?${word}$`, "i"), `\`${word}\` has a token of its own`);
+}
 same(KEYWORDS, keywords.map(([word]) => word));
 const META = "parser/meta_exprs.ty";
 const reflection = ["is_meta_primitive", "is_const_iterable"].flatMap((name) => compared(name, META, "return WORDS;"));
