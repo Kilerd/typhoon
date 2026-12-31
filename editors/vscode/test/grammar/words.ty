@@ -1,0 +1,76 @@
+# SYNTAX TEST "source.typhoon" "keywords, names, builtins, numbers"
+
+@derive(Eq, Hash)
+# <------- entity.name.function.decorator.typhoon
+#       ^^  ^^^^ entity.name.type.typhoon - entity.name.function.decorator.typhoon
+ @link("m")
+#^^^^^ entity.name.function.decorator.typhoon
+#      ^^^ string.quoted.double.typhoon
+ pub struct route<T: Eq> { path: str, size: int | None }
+#^^^ storage.modifier.typhoon
+#    ^^^^^^ storage.type.typhoon
+#           ^^^^^ entity.name.type.typhoon
+#                 ^  ^^ entity.name.type.typhoon
+#                          ^^^^       ^^^^ - entity.name.type.typhoon support.type.typhoon
+#                                ^^^        ^^^ support.type.typhoon
+#                                                 ^^^^ constant.language.typhoon
+ union Shape { Circle(r: float) } enum Kind { A } trait Area { }
+#^^^^^                            ^^^^            ^^^^^ storage.type.typhoon
+#      ^^^^^                           ^^^^             ^^^^ entity.name.type.typhoon
+#              ^^^^^^                         ^ entity.name.type.typhoon
+#                        ^^^^^ support.type.typhoon
+ impl Area for Circle { pub fn len(mut self) -> Self { self } }
+#^^^^ storage.type.typhoon
+#          ^^^ keyword.control.typhoon - keyword.control.compile-time.typhoon
+#                       ^^^        ^^^ storage.modifier.typhoon
+#                           ^^ storage.type.typhoon
+#                              ^^^ entity.name.function.typhoon - support.type.typhoon support.function.typhoon support.function.reflection.typhoon
+#                                      ^^^^            ^^^^ variable.language.self.typhoon
+#                                               ^^^^ storage.type.self.typhoon - entity.name.type.typhoon
+ extern libc { fn abs(n: c_int) -> c_int; }
+#^^^^^^        ^^ storage.type.typhoon
+#       ^^^^ - storage.type.typhoon entity.name.type.typhoon
+#                 ^^^ entity.name.function.typhoon - support.type.typhoon support.function.typhoon support.function.reflection.typhoon
+#                        ^^^^^     ^^^^^ support.type.typhoon
+ import std.list.str as text;
+#^^^^^^              ^^ keyword.control.import.typhoon
+#       ^^^^^^^^^^^^ - support.type.typhoon keyword.control.import.typhoon
+#                       ^^^^ - keyword.control.import.typhoon
+ const LIMIT: u64 = 1; let mut n = 0;
+#^^^^^                 ^^^ storage.type.typhoon - keyword.control.compile-time.typhoon
+#             ^^^ support.type.typhoon
+#                          ^^^ storage.modifier.typhoon
+
+ if a and not b or c is None { return; } else { break; } while x { continue; } for i in xs { match i { } }
+#^^                            ^^^^^^    ^^^^   ^^^^^    ^^^^^     ^^^^^^^^    ^^^   ^^      ^^^^^ keyword.control.typhoon - keyword.control.compile-time.typhoon
+#     ^^^ ^^^   ^^   ^^ keyword.operator.word.typhoon
+ elif x { pass; } try { } except { } finally { } raise x; case y; from z
+#^^^^ invalid.deprecated.typhoon
+#         ^^^^    ^^^     ^^^^^^     ^^^^^^^     ^^^^^    ^^^^    ^^^^ keyword.other.reserved.typhoon
+ let a = [True, False, Ok(1), Err("no")];
+#         ^^^^  ^^^^^ constant.language.typhoon - entity.name.type.typhoon
+#                      ^^     ^^^ support.function.result.typhoon - entity.name.type.typhoon
+ iffy(format, order, ending, selfish, _if, if_, constant, inner, Selfie, Okay)
+#^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ - keyword.control.typhoon keyword.operator.word.typhoon storage.type.typhoon variable.language.self.typhoon invalid.deprecated.typhoon
+#                                                                ^^^^^^  ^^^^ entity.name.type.typhoon - support.function.result.typhoon storage.type.self.typhoon
+
+# A builtin function has its parenthesis right behind it, and a member of the same name is none.
+ let a = str(len(xs)) + print + x.repr(1) + t.hash + bytes.len;
+#        ^^^ ^^^ support.function.typhoon - support.type.typhoon
+#                       ^^^^^ - support.function.typhoon
+#                                 ^^^^        ^^^^         ^^^ - support.function.typhoon
+#                                                    ^^^^^ support.type.typhoon - support.function.typhoon
+ let a: Result<dict<str, list<i8>>, c_str> = int.parse(x);
+#       ^^^^^^ ^^^^ ^^^  ^^^^ ^^    ^^^^^    ^^^ support.type.typhoon - entity.name.type.typhoon
+
+ let a = [0, 1_000, 0xFF_ff, 0X0, 0o17, 0b1_01, 1.5, 1_0.2_5e-1_0, 1e9, 2E+3];
+#         ^  ^^^^^ constant.numeric.integer.typhoon
+#                   ^^^^^^^  ^^^ constant.numeric.hex.typhoon
+#                                 ^^^^ constant.numeric.octal.typhoon
+#                                       ^^^^^^ constant.numeric.binary.typhoon
+#                                               ^^^  ^^^^^^^^^^^^  ^^^  ^^^^ constant.numeric.float.typhoon
+# The dots of `..` and of a member do not belong to the number, and neither do letters.
+ let a = [1..2, 1.max, 1.e5, x1, 12ab, 0b12, 0xg, 0x_, 1.5f];
+#         ^  ^  ^      ^ constant.numeric.integer.typhoon
+#          ^^    ^^^^   ^^^ - constant.numeric.integer.typhoon constant.numeric.float.typhoon constant.numeric.hex.typhoon constant.numeric.octal.typhoon constant.numeric.binary.typhoon
+#                            ^^  ^^^^  ^^^^  ^^^  ^^^  ^^^^ - constant.numeric.integer.typhoon constant.numeric.float.typhoon constant.numeric.hex.typhoon constant.numeric.octal.typhoon constant.numeric.binary.typhoon

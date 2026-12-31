@@ -1,0 +1,13 @@
+# Only what is listed here goes into the package.
+**
+!package.json
+!README.md
+!LICENSE
+!language-configuration.json
+!syntaxes/*.json
+!out/*.js
+!node_modules/**/package.json
+!node_modules/**/*.js
+!node_modules/**/LICENSE*
+!node_modules/**/License*
+!node_modules/**/license*

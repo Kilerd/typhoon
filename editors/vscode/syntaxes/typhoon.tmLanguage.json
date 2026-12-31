@@ -1,0 +1,370 @@
+{
+  "name": "Typhoon",
+  "scopeName": "source.typhoon",
+  "fileTypes": ["ty"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#code" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.number-sign.typhoon",
+      "match": "(#).*",
+      "captures": { "1": { "name": "punctuation.definition.comment.typhoon" } }
+    },
+    "string": {
+      "patterns": [{ "include": "#string-double" }, { "include": "#string-single" }]
+    },
+    "string-double": {
+      "patterns": [
+        { "include": "#fstring-double" },
+        { "include": "#bytes-double" },
+        {
+          "name": "string.quoted.double.typhoon",
+          "begin": "\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.typhoon" } },
+          "end": "(\")|$",
+          "endCaptures": { "1": { "name": "punctuation.definition.string.end.typhoon" } },
+          "patterns": [{ "include": "#escape" }]
+        }
+      ]
+    },
+    "string-single": {
+      "patterns": [
+        { "include": "#fstring-single" },
+        { "include": "#bytes-single" },
+        {
+          "name": "string.quoted.single.typhoon",
+          "begin": "'",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.typhoon" } },
+          "end": "(')|$",
+          "endCaptures": { "1": { "name": "punctuation.definition.string.end.typhoon" } },
+          "patterns": [{ "include": "#escape" }]
+        }
+      ]
+    },
+    "escape": {
+      "patterns": [
+        { "include": "#escape-plain" },
+        {
+          "comment": "One to six digits, leading zeros included: neither a surrogate nor above 10FFFF.",
+          "name": "constant.character.escape.unicode.typhoon",
+          "match": "\\\\u\\{(?:[0-9A-Fa-f]{1,3}|0{0,2}(?:[0-9A-CE-Fa-ce-f][0-9A-Fa-f]{3}|[Dd][0-7][0-9A-Fa-f]{2})|0?[1-9A-Fa-f][0-9A-Fa-f]{4}|10[0-9A-Fa-f]{4})\\}"
+        },
+        {
+          "name": "invalid.illegal.escape.typhoon",
+          "match": "\\\\u\\{[0-9A-Fa-f]*+\\}?+"
+        },
+        { "include": "#escape-unknown" }
+      ]
+    },
+    "escape-plain": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.typhoon",
+          "match": "\\\\[ntr0\\\\\"']"
+        },
+        {
+          "name": "constant.character.escape.hex.typhoon",
+          "match": "\\\\x[0-9A-Fa-f]{2}"
+        }
+      ]
+    },
+    "escape-unknown": {
+      "patterns": [
+        {
+          "name": "invalid.illegal.escape.typhoon",
+          "match": "\\\\x[0-9A-Fa-f]?+"
+        },
+        {
+          "name": "invalid.illegal.escape.typhoon",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "bytes-double": {
+      "name": "string.quoted.double.bytes.typhoon",
+      "begin": "\\b(b)(\")",
+      "beginCaptures": {
+        "1": { "name": "storage.type.string.typhoon" },
+        "2": { "name": "punctuation.definition.string.begin.typhoon" }
+      },
+      "end": "(\")|$",
+      "endCaptures": { "1": { "name": "punctuation.definition.string.end.typhoon" } },
+      "patterns": [
+        {
+          "name": "invalid.illegal.escape.typhoon",
+          "match": "\\\\u(?:\\{[^}\"]*+\\}?+)?+"
+        },
+        { "include": "#bytes-text" }
+      ]
+    },
+    "bytes-single": {
+      "name": "string.quoted.single.bytes.typhoon",
+      "begin": "\\b(b)(')",
+      "beginCaptures": {
+        "1": { "name": "storage.type.string.typhoon" },
+        "2": { "name": "punctuation.definition.string.begin.typhoon" }
+      },
+      "end": "(')|$",
+      "endCaptures": { "1": { "name": "punctuation.definition.string.end.typhoon" } },
+      "patterns": [
+        {
+          "name": "invalid.illegal.escape.typhoon",
+          "match": "\\\\u(?:\\{[^}']*+\\}?+)?+"
+        },
+        { "include": "#bytes-text" }
+      ]
+    },
+    "bytes-text": {
+      "patterns": [
+        { "include": "#escape-plain" },
+        { "include": "#escape-unknown" },
+        {
+          "name": "invalid.illegal.character.typhoon",
+          "match": "[^\\x00-\\x7F]++"
+        }
+      ]
+    },
+    "fstring-double": {
+      "name": "string.interpolated.typhoon",
+      "begin": "\\b(f)(\")",
+      "beginCaptures": {
+        "1": { "name": "storage.type.string.typhoon" },
+        "2": { "name": "punctuation.definition.string.begin.typhoon" }
+      },
+      "end": "(\")|$",
+      "endCaptures": { "1": { "name": "punctuation.definition.string.end.typhoon" } },
+      "patterns": [{ "include": "#fstring-text" }, { "include": "#hole-double" }]
+    },
+    "fstring-single": {
+      "name": "string.interpolated.typhoon",
+      "begin": "\\b(f)(')",
+      "beginCaptures": {
+        "1": { "name": "storage.type.string.typhoon" },
+        "2": { "name": "punctuation.definition.string.begin.typhoon" }
+      },
+      "end": "(')|$",
+      "endCaptures": { "1": { "name": "punctuation.definition.string.end.typhoon" } },
+      "patterns": [{ "include": "#fstring-text" }, { "include": "#hole-single" }]
+    },
+    "fstring-text": {
+      "patterns": [
+        { "include": "#escape" },
+        {
+          "name": "constant.character.escape.brace.typhoon",
+          "match": "\\{\\{|\\}\\}"
+        },
+        {
+          "name": "invalid.illegal.brace.typhoon",
+          "match": "\\}"
+        }
+      ]
+    },
+    "hole-double": {
+      "comment": "What is inside the braces of f\"...\". The next double quote ends the f-string, however deep in the braces it is, so every rule in here stops in front of it.",
+      "name": "meta.interpolation.typhoon",
+      "contentName": "meta.embedded.expression.typhoon",
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.typhoon" } },
+      "end": "(\\})|(?=\")|$",
+      "endCaptures": { "1": { "name": "punctuation.section.interpolation.end.typhoon" } },
+      "patterns": [
+        {
+          "name": "constant.other.format-spec.typhoon",
+          "begin": ":",
+          "end": "(?=[}\"])|$",
+          "patterns": [{ "include": "#string-single" }, { "include": "#group-double" }]
+        },
+        { "include": "#string-single" },
+        { "include": "#group-double" },
+        { "include": "#code" }
+      ]
+    },
+    "hole-single": {
+      "comment": "The same inside f'...', which the next single quote ends.",
+      "name": "meta.interpolation.typhoon",
+      "contentName": "meta.embedded.expression.typhoon",
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.typhoon" } },
+      "end": "(\\})|(?=')|$",
+      "endCaptures": { "1": { "name": "punctuation.section.interpolation.end.typhoon" } },
+      "patterns": [
+        {
+          "name": "constant.other.format-spec.typhoon",
+          "begin": ":",
+          "end": "(?=[}'])|$",
+          "patterns": [{ "include": "#string-double" }, { "include": "#group-single" }]
+        },
+        { "include": "#string-double" },
+        { "include": "#group-single" },
+        { "include": "#code" }
+      ]
+    },
+    "group-double": {
+      "comment": "Brackets in a hole. The lexer counts all three kinds together, so any of them closes the innermost one.",
+      "begin": "[(\\[{]",
+      "end": "[)\\]}]|(?=\")|$",
+      "patterns": [
+        { "include": "#string-single" },
+        { "include": "#group-double" },
+        { "include": "#code" }
+      ]
+    },
+    "group-single": {
+      "begin": "[(\\[{]",
+      "end": "[)\\]}]|(?=')|$",
+      "patterns": [
+        { "include": "#string-double" },
+        { "include": "#group-single" },
+        { "include": "#code" }
+      ]
+    },
+    "code": {
+      "comment": "Everything but comments and strings, which are different inside an f-string. Of two rules that match at the same place, the first one counts.",
+      "patterns": [
+        { "include": "#compile-time" },
+        { "include": "#build" },
+        { "include": "#function-name" },
+        { "include": "#type-name" },
+        { "include": "#attribute" },
+        { "include": "#reflection" },
+        { "include": "#declaration" },
+        { "include": "#modifier" },
+        { "include": "#control" },
+        { "include": "#import" },
+        { "include": "#word-operator" },
+        { "include": "#deprecated" },
+        { "include": "#reserved" },
+        { "include": "#constant" },
+        { "include": "#result" },
+        { "include": "#self" },
+        { "include": "#self-type" },
+        { "include": "#builtin-function" },
+        { "include": "#builtin-type" },
+        { "include": "#number" },
+        { "include": "#capitalized" }
+      ]
+    },
+    "compile-time": {
+      "match": "\\b(const)\\s++(if|for|match)\\b",
+      "captures": {
+        "1": { "name": "keyword.control.compile-time.typhoon" },
+        "2": { "name": "keyword.control.compile-time.typhoon" }
+      }
+    },
+    "build": {
+      "comment": "`build` is a name of its own in `const build: int = 1;`.",
+      "match": "\\b(const)\\s++(build)\\b(?!\\s*+[:=])",
+      "captures": {
+        "1": { "name": "keyword.control.compile-time.typhoon" },
+        "2": { "name": "keyword.control.compile-time.typhoon" }
+      }
+    },
+    "function-name": {
+      "match": "\\b(fn)\\s++([A-Za-z_][A-Za-z0-9_]*+)",
+      "captures": {
+        "1": { "name": "storage.type.typhoon" },
+        "2": { "name": "entity.name.function.typhoon" }
+      }
+    },
+    "type-name": {
+      "match": "\\b(struct|union|enum|trait)\\s++([A-Za-z_][A-Za-z0-9_]*+)",
+      "captures": {
+        "1": { "name": "storage.type.typhoon" },
+        "2": { "name": "entity.name.type.typhoon" }
+      }
+    },
+    "attribute": {
+      "name": "entity.name.function.decorator.typhoon",
+      "match": "@(derive|link)\\b"
+    },
+    "reflection": {
+      "name": "support.function.reflection.typhoon",
+      "match": "@(fields|tuple_fields|variants|variant_fields|members|field|type_name|union_tag|compile_error)\\b"
+    },
+    "declaration": {
+      "name": "storage.type.typhoon",
+      "match": "\\b(fn|struct|union|enum|impl|trait|let|const|extern)\\b"
+    },
+    "modifier": {
+      "name": "storage.modifier.typhoon",
+      "match": "\\b(pub|mut)\\b"
+    },
+    "control": {
+      "name": "keyword.control.typhoon",
+      "match": "\\b(if|else|while|for|in|match|return|break|continue)\\b"
+    },
+    "import": {
+      "name": "keyword.control.import.typhoon",
+      "match": "\\b(import|as)\\b"
+    },
+    "word-operator": {
+      "name": "keyword.operator.word.typhoon",
+      "match": "\\b(and|or|not|is)\\b"
+    },
+    "deprecated": {
+      "name": "invalid.deprecated.typhoon",
+      "match": "\\b(elif)\\b"
+    },
+    "reserved": {
+      "name": "keyword.other.reserved.typhoon",
+      "match": "\\b(pass|try|except|finally|raise|case|from)\\b"
+    },
+    "constant": {
+      "name": "constant.language.typhoon",
+      "match": "\\b(True|False|None)\\b"
+    },
+    "result": {
+      "name": "support.function.result.typhoon",
+      "match": "\\b(Ok|Err)\\b"
+    },
+    "self": {
+      "name": "variable.language.self.typhoon",
+      "match": "\\bself\\b"
+    },
+    "self-type": {
+      "name": "storage.type.self.typhoon",
+      "match": "\\bSelf\\b"
+    },
+    "builtin-function": {
+      "comment": "Not after a dot: `text.repr(` is a method.",
+      "name": "support.function.typhoon",
+      "match": "(?<!\\.)\\b(print|eprint|len|range|float|int|bool|str|bytes|ord|chr|sorted|abs|min|max|repr|hash|panic|set|list|dict|tuple)(?=\\()"
+    },
+    "builtin-type": {
+      "name": "support.type.typhoon",
+      "match": "(?<!\\.)\\b(int|float|bool|str|bytes|list|tuple|dict|set|Result|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|c_int|c_str|c_ptr)\\b"
+    },
+    "number": {
+      "comment": "No digit is read twice: `++`, `*+` and `?+` never give back what they took.",
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.typhoon",
+          "match": "\\b0[xX]_*+[0-9A-Fa-f][0-9A-Fa-f_]*+\\b"
+        },
+        {
+          "name": "constant.numeric.octal.typhoon",
+          "match": "\\b0[oO]_*+[0-7][0-7_]*+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.typhoon",
+          "match": "\\b0[bB]_*+[01][01_]*+\\b"
+        },
+        {
+          "name": "constant.numeric.float.typhoon",
+          "match": "\\b[0-9][0-9_]*+(?:\\.[0-9][0-9_]*+(?:[eE][-+]?+[0-9][0-9_]*+)?+|[eE][-+]?+[0-9][0-9_]*+)\\b"
+        },
+        {
+          "name": "constant.numeric.integer.typhoon",
+          "match": "\\b[0-9][0-9_]*+\\b(?!\\.[0-9])"
+        }
+      ]
+    },
+    "capitalized": {
+      "name": "entity.name.type.typhoon",
+      "match": "\\b[A-Z][A-Za-z0-9_]*+"
+    }
+  }
+}

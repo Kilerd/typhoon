@@ -1,0 +1,98 @@
+# SYNTAX TEST "source.typhoon" "strings, bytes and their escapes; comments"
+
+# "quoted", 12 and `if`
+# <- comment.line.number-sign.typhoon punctuation.definition.comment.typhoon
+# ^^^^^^^^^^^^^^^^^^^^^^ comment.line.number-sign.typhoon - string.quoted.double.typhoon constant.numeric.integer.typhoon keyword.control.typhoon
+ let a = "text"; # let b
+#        ^ string.quoted.double.typhoon punctuation.definition.string.begin.typhoon
+#         ^^^^ string.quoted.double.typhoon
+#             ^ string.quoted.double.typhoon punctuation.definition.string.end.typhoon
+#              ^ - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+#                ^^^^^^^ comment.line.number-sign.typhoon
+#                  ^^^^^ comment.line.number-sign.typhoon - storage.type.typhoon storage.modifier.typhoon
+ let a = 'is "so" # here';
+#        ^^^^^^^^^^^^^^^^ string.quoted.single.typhoon - string.quoted.double.typhoon comment.line.number-sign.typhoon
+#                        ^ - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon
+
+# An escape is one of these, and nothing else.
+ let a = "\n\t\r\0\\\"\'";
+#         ^^^^^^^^^^^^^^ string.quoted.double.typhoon constant.character.escape.typhoon
+#                       ^ punctuation.definition.string.end.typhoon
+ let a = '\'\"' + "\x41\xfF";
+#         ^^^^ string.quoted.single.typhoon constant.character.escape.typhoon
+#                  ^^^^^^^^ string.quoted.double.typhoon constant.character.escape.hex.typhoon
+ let a = "\q\é\x4g\xg\u41";
+#         ^^^^^^^ string.quoted.double.typhoon invalid.illegal.escape.typhoon
+#                ^ string.quoted.double.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+#                 ^^ string.quoted.double.typhoon invalid.illegal.escape.typhoon
+#                   ^ string.quoted.double.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+#                    ^^ invalid.illegal.escape.typhoon
+#                      ^^ string.quoted.double.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+
+# One to six digits.
+ let a = "\u{0}\u{41}\u{d7ff}\u{E000}\u{1f600}\u{10FFFF}\u{000041}\u{00d7ff}\u{0e000}\u{0fffff}";
+#         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.quoted.double.typhoon constant.character.escape.unicode.typhoon
+#                                                                                              ^ punctuation.definition.string.end.typhoon
+# No surrogate, with leading zeros or without, and nothing above 10FFFF.
+ let a = "\u{d800}\u{DFFF}\u{0dabc}\u{00D800}\u{110000}\u{200000}\u{ffffff}\u{0000041}\u{}";
+#         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.quoted.double.typhoon invalid.illegal.escape.typhoon
+#                                                                                         ^ punctuation.definition.string.end.typhoon
+ let a = "\u{41 \u{4g}";
+#         ^^^^^ invalid.illegal.escape.typhoon
+#              ^ string.quoted.double.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+#               ^^^^ invalid.illegal.escape.typhoon
+#                   ^^ string.quoted.double.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+
+# A string ends with its line, and the next one starts afresh.
+ let a = "not closed; let b = 1
+#        ^^^^^^^^^^^^^^^^^^^^^^ string.quoted.double.typhoon - storage.type.typhoon storage.modifier.typhoon constant.numeric.integer.typhoon constant.numeric.float.typhoon constant.numeric.hex.typhoon constant.numeric.octal.typhoon constant.numeric.binary.typhoon
+ let a = 'not closed either \
+#^^^ storage.type.typhoon - string.quoted.double.typhoon
+#        ^^^^^^^^^^^^^^^^^^^^ string.quoted.single.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+ let a = b"not closed
+#^^^ storage.type.typhoon - string.quoted.single.typhoon
+#        ^^^^^^^^^^^^ string.quoted.double.bytes.typhoon
+ let a = b'not closed
+#^^^ storage.type.typhoon - string.quoted.double.bytes.typhoon
+#        ^^^^^^^^^^^^ string.quoted.single.bytes.typhoon
+ let a = 1;
+#^^^ storage.type.typhoon - string.quoted.single.bytes.typhoon
+#        ^ constant.numeric.integer.typhoon - string.quoted.single.bytes.typhoon
+
+# Bytes: no `\u`, and ASCII only.
+ let a = b"GET \x0d\n\\" + b'\'\0';
+#        ^ string.quoted.double.bytes.typhoon storage.type.string.typhoon
+#         ^ string.quoted.double.bytes.typhoon punctuation.definition.string.begin.typhoon
+#          ^^^ string.quoted.double.bytes.typhoon
+#              ^^^^ string.quoted.double.bytes.typhoon constant.character.escape.hex.typhoon
+#                  ^^^^ string.quoted.double.bytes.typhoon constant.character.escape.typhoon
+#                      ^ punctuation.definition.string.end.typhoon
+#                          ^^^^^^^ string.quoted.single.bytes.typhoon
+#                            ^^^^ constant.character.escape.typhoon
+ let a = b"\u{41}a\ub\u{4" + "\u{41}";
+#          ^^^^^^ string.quoted.double.bytes.typhoon invalid.illegal.escape.typhoon
+#                ^ string.quoted.double.bytes.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+#                 ^^ invalid.illegal.escape.typhoon
+#                   ^ string.quoted.double.bytes.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+#                    ^^^^ invalid.illegal.escape.typhoon
+#                        ^ string.quoted.double.bytes.typhoon punctuation.definition.string.end.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+#                             ^^^^^^ constant.character.escape.unicode.typhoon
+ let a = b'\u{4"1}' + b'\u{41' + b'"';
+#          ^^^^^^^ string.quoted.single.bytes.typhoon invalid.illegal.escape.typhoon
+#                       ^^^^^ invalid.illegal.escape.typhoon
+#                            ^ string.quoted.single.bytes.typhoon punctuation.definition.string.end.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+#                                  ^ string.quoted.single.bytes.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon punctuation.definition.string.end.typhoon
+ let a = b"caf\q é—ü!" + "é";
+#             ^^ invalid.illegal.escape.typhoon
+#                ^^^ string.quoted.double.bytes.typhoon invalid.illegal.character.typhoon
+#                   ^ string.quoted.double.bytes.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+#                         ^ string.quoted.double.typhoon - invalid.illegal.escape.typhoon invalid.illegal.character.typhoon invalid.illegal.brace.typhoon
+
+# A prefix is one letter, and no part of a name.
+ let a = [ab"x", _f"{x}", rb'x'];
+#         ^^ - string.quoted.double.bytes.typhoon string.quoted.single.bytes.typhoon storage.type.string.typhoon
+#           ^^^ string.quoted.double.typhoon - string.quoted.double.bytes.typhoon
+#                ^^ - string.quoted.double.typhoon string.quoted.single.typhoon string.interpolated.typhoon storage.type.string.typhoon
+#                  ^^^^^ string.quoted.double.typhoon - meta.interpolation.typhoon meta.embedded.expression.typhoon
+#                         ^^ - string.quoted.double.bytes.typhoon string.quoted.single.bytes.typhoon storage.type.string.typhoon
+#                           ^^^ string.quoted.single.typhoon - string.quoted.single.bytes.typhoon
