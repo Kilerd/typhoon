@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const editor = JSON.parse(fs.readFileSync(new URL("../vscode.json", import.meta.url), "utf8"));
-const LIMIT = 180_000;
+const LIMIT = 60_000; // for one suite, which takes about 15 seconds
 const SUITES = { suite: "one", folders: "both.code-workspace" };
 
 const { TYPHOON, VSCODE_CACHE = path.join(os.homedir(), ".cache", "typhoon-vscode") } = process.env;

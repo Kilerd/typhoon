@@ -324,12 +324,13 @@ jobs:
   #
   # The two caches are only there for later runs of the same pull request, as this
   # workflow never runs on master. The time limit is twice what a run takes
-  # without them.
+  # without them, 60 s; the one in test/host/run.mjs has to stay below it, as
+  # that script says what went wrong.
   vscode-extension:
     name: vscode-extension
     needs: bootstrap
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 2
     permissions:
       contents: read
     defaults:
