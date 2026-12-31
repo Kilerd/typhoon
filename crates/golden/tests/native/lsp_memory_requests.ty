@@ -460,6 +460,21 @@ fn made(files: Files, which: str, count: int) {
     tell("text", text.byte_len());
 }
 
+# How many bytes are made to parse a file with so many declarations, on its own and for somebody who
+# wants to know where each of them begins.
+fn parsed(count: int) {
+    let text = "".join([f"fn f{i}() {{}}\n" for i in range(count)]);
+    let before = gc.probe_total_bytes();
+    let _ = parser_mod.parse_module(0, text, diag_types.DiagnosticBag.new());
+    let between = gc.probe_total_bytes();
+    let begins: list<int> = [];
+    let _ = parser_mod.parse_noting(0, text, diag_types.DiagnosticBag.new(), begins);
+    let after = gc.probe_total_bytes();
+    tell("plain", between - before);
+    tell("noted", after - between);
+    tell("begins", len(begins));
+}
+
 # What was measured, by its name.
 struct Least {
     small: Play
@@ -546,6 +561,7 @@ fn main() {
         "written" => { written(files, args[1], number[2], number[3], False); }
         "kept" => { written(files, args[1], number[2], number[3], True); }
         "made" => { made(files, args[1], number[2]); }
+        "parsed" => { parsed(number[1]); }
         "stages" => { stages(files, args[1], number[2]); }
         "meanings" => { meanings(files, number[1]); }
         _ => { panic(args[0]); }

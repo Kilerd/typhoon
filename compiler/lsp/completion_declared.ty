@@ -153,7 +153,8 @@ fn has_colon(tokens: list<Token>, at: int) -> bool {
 }
 
 # The names that a statement gives which begins with the token `at`, as `a: int = 1;`, `a, b = c;`,
-# or `let (a, b) = c;`, or those after a word that means nothing here, as in `class a`.
+# `a, b: int = c;`, or `let (a, b) = c;`, or those after a word that means nothing here, as in
+# `class a`.
 fn stated_by(tokens: list<Token>, at: int) -> list<str> {
     match tokens[at].kind {
         TokenKind.Let => { return named_by(tokens, at + 1); }
@@ -168,14 +169,14 @@ fn stated_by(tokens: list<Token>, at: int) -> list<str> {
     let names: list<str> = [];
     let (mut is_word, mut depth) = (False, 0);
     for next in range(at, len(tokens)) {
-        if next > at and tokens[next].line_start {
+        if next > at and tokens[next].line_start and not has_colon(tokens, next - 1) {
             break;
         }
         match tokens[next].kind {
             TokenKind.Ident(name) => {
                 if is_word {
                     # What there is before the last of these words may be one of the kind.
-                    return words_from(tokens, at + 1);
+                    return words_from(tokens, next);
                 }
                 names.append(name);
                 is_word = True;
@@ -190,7 +191,7 @@ fn stated_by(tokens: list<Token>, at: int) -> list<str> {
             TokenKind.RParen => { depth -= 1; }
             TokenKind.Comma => { is_word = False; }
             TokenKind.Mut => {}
-            TokenKind.Eq => { return if depth == 0 { names } else { [] }; }
+            TokenKind.Colon | TokenKind.Eq => { return if depth == 0 { names } else { [] }; }
             _ => { break; }
         }
     }
@@ -364,7 +365,9 @@ impl Reader {
         }
         let is_name = units.name_at(self.tokens, at) is not None;
         let is_param = is_name and self.layers[self.brackets.len()].has_params;
-        let is_outside = self.braces(False) == 0 or self.is_past and begins_line;
+        # What is in braces that are closed belongs to the declaration, wherever a line begins.
+        let is_after = self.is_past and begins_line and self.braces(True) == 0;
+        let is_outside = self.braces(False) == 0 or is_after;
         if is_outside and says_name(self.tokens, at) and not is_param {
             return True;
         }

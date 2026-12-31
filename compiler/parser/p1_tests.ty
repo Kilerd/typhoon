@@ -13,7 +13,9 @@ import ast.types.TypeExprKind;
 import ast.types.TypePattern;
 import ast.types.TypePatternKind;
 import diag.types as diag_types;
+import lexer.mod as lexer;
 import parser.mod as parser_mod;
+import parser.state.Parser;
 import support.buf.ByteBuf;
 
 fn fail(msg: str) {
@@ -493,6 +495,11 @@ fn test_begins() {
     let raw = text.encode();
     let words = [raw[at:].decode_lossy().split("\n")[0] for at in begins];
     check_eq_str("/".join(words), "import a;/pub fn b() {}/@derive(Eq)/struct c {}/let d = 1;/e: int;/g/fn j() {", "where declarations begin");
+    # Nothing is noted for somebody who does not ask for it.
+    let bag = diag_types.DiagnosticBag.new();
+    let plain = Parser.new(0, lexer.tokenize(0, text, bag), bag);
+    plain.begin_decl();
+    check_true(plain.begins is None, "a list that nobody has asked for");
 }
 
 pub fn run_parser_p1_self_test() {

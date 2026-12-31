@@ -269,11 +269,14 @@ fn test_declarations() {
         "  g([(1\n    b: int;",
         "  g(1\n    const b;",
         "  {\n    b\n: int = 1;",
+        "a, str: int = 1, 2;",
+        "a, str\n: int = 1, 2;",
+        "a, b str = 1;",
         "  g(\n fn c() {\nlet = 1; }\n b: int;\n)",
     ] {
         check(f"fn f() {{\n    s.a█; }}\n{lost}", "nothing");
     }
-    for other in ["b\n(1);", "  g(1\n    b(1);", "g(b: int);", "  g(1\n    let b = 1;"] {
+    for other in ["b\n(1);", "  g(1\n    b(1);", "g(b: int);", "g(str: int);", "  g(1\n    let b = 1;", "a, b: int = 1, 2;"] {
         check(f"fn f() {{\n    s.a█; }}\n{other}", "cut read fn f() {/    s.█ }");
     }
     check("fn f() {\n    s.a█; }\n  g(1\n    let str = 1;", "nothing");

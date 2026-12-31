@@ -106,6 +106,7 @@ fn requests_keep_what_they_have_paid_for(compiler: &Compiler) {
     let tasks: Vec<Task> = vec![
         Box::new(|| requests_that_are_over(&run("done 100"))),
         Box::new(|| a_request_that_waits(&run("waiting 1000"))),
+        Box::new(|| where_declarations_begin(&run("parsed 20000"))),
         Box::new(|| documents_that_are_closed(&run("closed 200"))),
         Box::new(|| {
             for args in ["half 200 50", "half 100 100", "half 200 100"] {
@@ -242,6 +243,18 @@ fn parts_of_a_step(stages: &[&str], both: &[[Told; PROGRAMS]; 2], names: [i64; 2
         // The most that was seen is 24 MiB.
         assert!(large < 40 * MIB, "{stage} of `{args}`: {large}");
     }
+}
+
+/// Whoever does not ask where the declarations of a file begin does not pay for it. A number has
+/// eight bytes, and the list grows a few times.
+fn where_declarations_begin(told: &Told) {
+    let begins = told.get("begins");
+    assert_eq!(begins, 20_000);
+    let more = told.get("noted") - told.get("plain");
+    assert!(
+        (8 * begins..64 * begins).contains(&more),
+        "{more} bytes more to note {begins} numbers"
+    );
 }
 
 /// Twice as many brackets, or both twice as many names and a word that is twice as long.

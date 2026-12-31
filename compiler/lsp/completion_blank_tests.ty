@@ -163,6 +163,11 @@ fn test_unusual() {
         "NAME\n: int = 1;",
         "NAME = 1;",
         "other, NAME = 1, 2;",
+        "other, NAME: int = 1, 2;",
+        "NAME, other: int;",
+        "other, NAME\n: int = 1, 2;",
+        "(other, NAME): int = 1;",
+        "other, int NAME = 1;",
         "let NAME = 1;",
         "let (other, mut NAME) = (1, 2);",
         "class NAME {}",
@@ -184,6 +189,8 @@ fn test_unusual() {
     for text in [
         "repr(1);",
         "size(repr=1);",
+        "size(repr: int);",
+        "size(other, repr: int);",
         "class A:\n    repr = 1",
         "def a(x):\n    repr = x\n    return repr",
         "a = {\n    repr: 1,\n}",
@@ -299,6 +306,26 @@ fn test_same_import() {
     }
 }
 
+# What is in the body of a function is no name of the file, however much its header lacks and
+# however far left the lines of the body begin.
+fn test_broken_headers() {
+    for name in ["len", "size"] {
+        for head in ["fn a( {", "fn a(b: int, {", "fn a<T( {"] {
+            let text = f"{head}\nprint(1);\n    let {name} = 1;\n}}\nfn main() {{}}";
+            let gone = cleaned(text, -1);
+            check_true(gone.endswith("/fn main() {}"), f"{repr(text)} can be taken out: {gone}");
+        }
+        # Behind the body, and in one that is not over, it is one.
+        for text in [
+            f"fn a( {{\nprint(1);\n}}\n    let {name} = 1;\nfn main() {{}}",
+            f"fn a( {{\nprint(1);\n    let {name} = 1;\nfn main() {{}}",
+        ] {
+            let gone = cleaned(text, -1);
+            check_true(gone.endswith("nothing") == (name == "len"), f"{repr(text)}: {gone}");
+        }
+    }
+}
+
 # Finding one mistake costs the same however many there are in the file, and however many words.
 fn test_dense() {
     # The seventh word of the first piece of the file.
@@ -329,6 +356,7 @@ pub fn run() {
     test_nested();
     test_pieces();
     test_names_in_pieces();
+    test_broken_headers();
     test_same_import();
     test_dense();
 }

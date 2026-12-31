@@ -162,6 +162,7 @@ fn wrong_elsewhere(files: Files) -> Result<None, str> {
         "str: int = 1;",
         "str\n: int = 1;",
         "let str = 1;",
+        "other, str: int = 1, 2;",
         "fn a() {\nlet = 1; }\n fn str() {\nlet = 1; }\n  fn b() {\nlet = 1; }",
     ] {
         let told = told_in_file(play, "main.ty", f"{lost}\nfn main() {{ str(1).█ }}");
@@ -201,12 +202,15 @@ fn wrong_after(files: Files) -> Result<None, str> {
         "  g(1\n    str: int;",
         "  g(1\n    str\n: int;",
         "  g(1\n    let str = 1;",
+        "other, str: int = 1, 2;",
+        "other, str\n: int = 1, 2;",
     ] {
         let told = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{lost}\n");
         want_text(told.text(), "…", f"a builtin name in {repr(lost)}, after the cursor")?;
         let other = lost.replace("str", "text");
         let shown = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{other}\n");
-        let can_go = "let" in other;
+        # Nobody can use what these give.
+        let can_go = "let" in other or "other" in other;
         want_text(f"{shown.has('lower')}", f"{can_go}", f"another name in {repr(other)}, after the cursor")?;
     }
     let none = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█; }\nstr\n(2);\n");
@@ -223,6 +227,11 @@ fn wrong_inside(files: Files) -> Result<None, str> {
             let told = told_in_file(play, "main.ty", f"{lost}fn main() {{ str(1).l█ }}");
             want_text(f"{told.has('lower')} {told.is_incomplete}", f"{name == 'size'} True", f"with {repr(last)}")?;
         }
+    }
+    # In a body that is closed it is none of the file, though a bracket of the header is not.
+    for name in ["len", "size"] {
+        let told = told_in_file(play, "main.ty", f"fn a( {{\nprint(1);\n    let {name} = 1;\n}}\nfn main() {{ str(1).l█ }}");
+        want_text(f"{told.has('lower')} {told.is_incomplete}", "True True", f"with a variable `{name}`")?;
     }
     # Behind so much of a comment that the declaration is not parsed as it is.
     let mut filler = "# x";

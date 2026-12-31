@@ -130,6 +130,9 @@ fn test_open() {
     check("fn a(\n    b: int\n}\nfn c() {}", "a b c");
     check("struct a {\n    b: int\n    c: int\n}", "a");
     check("fn a() { g(\n    b: int;\n    let c = 1;\n) }", "a");
+    # A line further left is behind that, unless a brace says that it is not.
+    check("fn a( {\nb(1);\n    let c = 1;\n}\nlet d = 1;", "a d");
+    check("fn a( {\nb(1);\n    let c = 1;", "a c");
     # In a body whose brace is not closed the parser takes this for a declaration, too, but there a
     # field is one, and so is what is in braces that are closed.
     check("fn a() {\n    b: int = 1;\n    c = 1;", "a b");
@@ -154,6 +157,12 @@ fn test_lines() {
     check("let a,\nb(", "a b");
     check("let (a: b, c) = 1;", "a b c");
     check("(a, b) = 1;", "a b");
+    check("a, b: c = 1, 2;", "a b");
+    check("a, b\n: c;", "a b");
+    check("a, b\n= 1;", "");
+    check("(a, b): c = 1;", "a b");
+    check("(a: b, c) = 1;", "");
+    check("a, b c = 1;\nd, e f: g;", "c f");
     check("a() = 1;", "");
     check("fn\na(b) {}", "a");
     check("static mut a: b", "a");
@@ -171,7 +180,7 @@ fn test_after() {
     check("impl a {\nb(c: d)\n e: f;\n    fn g() {} fn h() {}\n", "e g h");
     check("fn a() {\nfn b() {} fn c() {}", "a b c");
     check("fn a(\n } }\nb = 1;", "a b");
-    check(" fn a(\n } }\n b\nc = 1;\nmut d: e\n", "a c");
+    check(" fn a(\n } }\n b\nc = 1;\nmut d: e\n", "a c d");
     check("a(\n    b:\n        1);\n        c = 1;", "b c");
     check("{\nfn a() {}\n}", "");
     check("{\na b\nfn c() {}\n};", "b");
