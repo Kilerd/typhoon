@@ -88,6 +88,9 @@ fn test_members() {
 fn test_statements() {
     check("a: int = 1;", "a");
     check("a: int;", "a");
+    # The parser looks for the colon in the next line as well, but not for anything else.
+    check("a\n: int = 1;\n  b\n\n  # c\n  : int = 1;", "a b");
+    check("a\n= 1;\nb,\nc: int;\nlet\nd = 1;", "c d");
     check("a = 1; b, c = d;", "a b c");
     check("let a = b; let mut c: int = 1;\nlet (d, (e, f)) = g;\nlet h", "a c d e f h");
     check("fn a() {} b = 1;\nc,\nd = 1;", "a b d");
@@ -103,6 +106,9 @@ fn test_statements() {
     check("fn a() {\n    b(} let c = 1;\n    let d = 1;\n}", "a c");
     # The parser makes a constant of this one.
     check("fn a() -> b\n    c: int = 1;\n    d(e);\n}", "a c");
+    check("fn a() -> b\n    c\n    : int = 1;\n}", "a c");
+    # It is the innermost one that counts.
+    check("fn a() {\nb; }\n fn c() {\nd; }\n let e = 1;\n  let f = 1;", "a c e");
     # In braces they do not, and neither below a line that ends in `:`.
     check("fn a() { b: int = 1; c = 1; let d = 1; }", "a");
     check("a = {\n    b: 1,\n    c: 2,\n}", "a");

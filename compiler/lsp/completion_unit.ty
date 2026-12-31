@@ -29,8 +29,9 @@ pub struct Unit {
     end: int
     # In how many bytes from the start of the line it begins.
     indent: int
-    # The unit that it is in, or -1.
+    # The unit that it is in, or -1, and the outermost one around it, which may be itself.
     outer: int
+    root: int
     # Whether it is in braces that are still open, so that it is no name of the file.
     is_member: bool
 }
@@ -112,6 +113,7 @@ fn unit_at(tokens: list<Token>, at: int, indent: int, outer: int, is_member: boo
         end=len(tokens) - 1,
         indent=indent,
         outer=outer,
+        root=-1,
         is_member=is_member,
     );
 }
@@ -183,6 +185,9 @@ impl Walk {
             if unit is not None {
                 if self.top() < 0 {
                     self.base = self.braces;
+                    unit.root = len(units);
+                } else {
+                    unit.root = units[self.top()].root;
                 }
                 self.open.append(len(units));
                 self.depths.append(0);
@@ -336,4 +341,52 @@ pub fn brackets_in(tokens: list<Token>, first: int, end: int) -> Brackets {
         found.follow(tokens[at].kind, at);
     }
     return found;
+}
+
+# Which of the units of `layout` lack a bracket: one that opens in there and is not closed, or only
+# since one closes that is around the unit. Units may be in each other in any number, so there is
+# one walk for all of them.
+pub fn lacking(tokens: list<Token>, layout: Layout) -> list<bool> {
+    let count = len(layout.units);
+    # The furthest bracket that closes one of the unit, and the first one that any of those opens.
+    let (last, first) = ([-1 for _ in range(count)], [len(tokens) for _ in range(count)]);
+    let mut found = Brackets.new();
+    let mut open: list<int> = [];
+    for at in range(len(tokens)) {
+        let owner = layout.owners[at];
+        if owner >= 0 and layout.units[owner].outer < 0 and layout.units[owner].first == at {
+            # No bracket in front of a unit is closed in there. So this ends all that are open.
+            found = Brackets.new();
+        }
+        found.follow(tokens[at].kind, at);
+        if bracket(tokens[at].kind) > 0 {
+            open.append(at);
+        }
+        if len(open) > found.len() {
+            let begins = open[found.len()];
+            while len(open) > found.len() {
+                note(last, first, layout.owners[open.pop()], at, begins);
+            }
+        }
+    }
+    # Nothing closes those that are left.
+    for at in open {
+        note(last, first, layout.owners[at], len(tokens), at);
+    }
+    let out = [False for _ in range(count)];
+    for back in range(count) {
+        # What is in a unit comes after it.
+        let i = count - 1 - back;
+        let unit = layout.units[i];
+        out[i] = last[i] >= unit.end or first[i] < unit.first;
+        note(last, first, unit.outer, last[i], first[i]);
+    }
+    return out;
+}
+
+fn note(last: list<int>, first: list<int>, unit: int, closes: int, begins: int) {
+    if unit >= 0 {
+        last[unit] = max(last[unit], closes);
+        first[unit] = min(first[unit], begins);
+    }
 }

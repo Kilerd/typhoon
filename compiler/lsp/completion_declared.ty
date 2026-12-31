@@ -1,11 +1,14 @@
 # Which names a file has from a piece of it that is about to go. With a mistake in that piece the
-# parser may have given up before it came to a name, so this looks at the words alone: at the
-# usual ways to declare something, and at those that are wrong but say as clearly what is meant,
-# such as a constant without `const`.
+# parser may have given up before it came to a name, so besides what it has understood this looks
+# at the words alone: at the usual ways to declare something, and at those that are wrong but say
+# as clearly what is meant, such as a constant without `const`.
 #
 # What is in the braces of a declaration, such as a method, is no name of the file. If a bracket
 # is not closed, nobody knows where that ends, and then rather too much is a name than too little.
 
+import ast.items.Item;
+import ast.items.Module;
+import ast.types.Ident;
 import lexer.token.Token;
 import lexer.token.TokenKind;
 import lsp.completion_unit as units;
@@ -19,11 +22,11 @@ import stdsrc.mod as stdsrc_mod;
 struct Piece {
     raw: bytes
     tokens: list<Token>
+    layout: Layout
     # Whether a bracket is not closed. Then a line that begins in no more than `edge` bytes may be
     # in no declaration any more.
     is_open: bool
     edge: int
-    has_unit: bool
     # Whether a function in open braces may be one that comes after them, and no method.
     may_follow: bool
     brackets: Brackets
@@ -34,8 +37,8 @@ struct Piece {
     # right below it, or -1. That is how other languages write a block.
     line: int
     block: int
-    # Whether that line begins further right than the declaration that it is in, so that it is not
-    # over yet. A bracket may be missing or too much before.
+    # Whether that line begins further right than the innermost declaration that it is in, so that
+    # this is not over yet. A bracket may be missing or too much before.
     is_inner: bool
 }
 
@@ -56,21 +59,23 @@ fn declared_by(tokens: list<Token>, at: int) -> str | None {
 }
 
 # The names that a statement gives which begins with the token `at`, as `a: int = 1;`, `a, b = c;`,
-# or `let (a, b) = c;`, or the one after a word that means nothing here, as in `class a`. In a line
-# that `is_inner` it is only the first of these: the parser takes that for a constant wherever it is.
+# or `let (a, b) = c;`, or the one after a word that means nothing here, as in `class a`. The parser
+# takes the first of these for a constant wherever it is, also if the colon is in another line. In a
+# line that `is_inner` there are no others.
 fn stated_by(tokens: list<Token>, at: int, is_inner: bool) -> list<str> {
     let mut is_let = False;
     match tokens[at].kind {
         TokenKind.Let => { is_let = True; }
-        TokenKind.Ident(_) => {}
+        TokenKind.Ident(name) => {
+            match tokens[at + 1].kind {
+                TokenKind.Colon => { return [name]; }
+                _ => {}
+            }
+        }
         _ => { return []; }
     }
     if is_inner {
-        let name = units.name_at(tokens, at);
-        match tokens[at + 1].kind {
-            TokenKind.Colon => { return if name is None { [] } else { [name] }; }
-            _ => { return []; }
-        }
+        return [];
     }
     let names: list<str> = [];
     let mut next = if is_let { at + 1 } else { at };
@@ -110,7 +115,8 @@ impl Piece {
             }
         }
         self.line = indent;
-        self.is_inner = self.has_unit and indent > self.edge;
+        let owner = self.layout.owners[at];
+        self.is_inner = owner >= 0 and indent > edge_of(self.layout, self.layout.units[owner]);
     }
 
     # Whether a declaration here is one of the file.
@@ -181,13 +187,7 @@ impl Piece {
 
 # In how many bytes the line begins at which `unit` is over if a bracket is missing there.
 fn edge_of(layout: Layout, unit: Unit) -> int {
-    let mut out = unit;
-    if unit.is_member {
-        while out.outer >= 0 {
-            out = layout.units[out.outer];
-        }
-    }
-    return out.indent;
+    return if unit.is_member { layout.units[unit.root].indent } else { unit.indent };
 }
 
 # The names of the file that `raw` is from the tokens from `first` up to, but without, `end`. They
@@ -212,9 +212,9 @@ pub fn names_in(
     let piece = Piece(
         raw=raw,
         tokens=tokens,
+        layout=layout,
         is_open=units.brackets_in(tokens, start, until).len() > 0,
         edge=edge,
-        has_unit=unit is not None,
         may_follow=may_follow,
         brackets=brackets,
         names=[],
@@ -227,6 +227,20 @@ pub fn names_in(
         piece.follow(at, at >= first);
     }
     return piece.names;
+}
+
+# The names that `module` gives, where the parser has understood them. It goes on after some
+# mistakes, as after a constant without `const`, and what it has understood then is a name, too.
+pub fn given_by(module: Module) -> list<Ident> {
+    let names = [item.binding() for item in module.imports];
+    for item in module.items {
+        match item {
+            # What it is for has its name from elsewhere.
+            Item.Impl(_) => {}
+            _ => { names.append(item.name()); }
+        }
+    }
+    return names;
 }
 
 # Whether something is declared by one of the tokens from `first` up to, but without, `end`,

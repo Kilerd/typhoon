@@ -251,6 +251,13 @@ fn test_declarations() {
     # A constant without its keyword is a declaration, too, but not a statement in the same body.
     check("fn f() {\n    s.a█\nb: int = 1;", "nothing");
     check("fn f() { g(s.a█\nlet b = 1;", "nothing");
+    # The parser finds it as well if the colon is in the next line, or a bracket is open before it.
+    for lost in ["b: int = 1;", "b\n: int = 1;", "  b\n  : int = 1;", "  g(1\n    b: int = 1;", "  {\n    b\n: int = 1;"] {
+        check(f"fn f() {{\n    s.a█; }}\n{lost}", "nothing");
+    }
+    for other in ["b\n(1);", "  g(1\n    b(1);", "g(b: int);"] {
+        check(f"fn f() {{\n    s.a█; }}\n{other}", "cut read fn f() {/    s.█ }");
+    }
     check("fn f() {\n    g(s.a█\n    b = 1;\n    let c = 1;\n}", "cut read fn f() {/    g(s.█) }");
 }
 

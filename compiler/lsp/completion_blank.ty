@@ -8,7 +8,6 @@
 
 import ast.items.ImportDecl;
 import ast.items.ImportKind;
-import ast.items.Item;
 import ast.items.Module;
 import diag.types as diag_types;
 import diag.types.Diagnostic;
@@ -27,19 +26,27 @@ const NEW_LINE: int = 0x0A;
 const RETURN: int = 0x0D;
 const SPACE: int = 0x20;
 
-# One file with errors. All of them are looked at before anything is taken out.
+# One file with errors. All of them are looked at before anything is taken out. Declarations may be
+# in each other in any number, and something may be wrong with each of them. So what is known about
+# one is found out for all of them at once, and what goes with another one is not looked at again.
 struct Page {
     raw: bytes
     tokens: list<Token>
     layout: Layout
-    # The bytes that go, from one to another.
-    spans: list<tuple<int, int>>
-    # What the words there declare.
-    names: list<str>
-    # The units that are looked after.
-    seen: set<int>
-    # Where the first of them begins that lacks a bracket, or the end of the file. The parser
-    # takes what follows for a part of it, so what it says about that means nothing.
+    # Which of the units lack a bracket.
+    lacking: list<bool>
+    # For each token the first `{` from there on, or how many tokens there are.
+    braces: list<int>
+    # For each token that is in no unit, the first one of those around it, and the one after them.
+    starts: list<int>
+    stops: list<int>
+    # For each token up to where the most goes that begins there, or 0, and which unit that is in,
+    # or -1. The same for each `import` that the parser has understood.
+    ends: list<int>
+    owners: list<int>
+    imports: list<int>
+    # Where the first unit with an error begins that lacks a bracket, or the end of the file. The
+    # parser takes what follows for a part of it, so what it says about that means nothing.
     reliable: int
 }
 
@@ -47,6 +54,8 @@ struct Page {
 pub struct Blanks {
     # Whether anything is gone.
     has_any: bool
+    # In how many bytes something was looked for that goes, each time counted.
+    looked: int
 }
 
 fn is_brace(kind: TokenKind, opens: bool) -> bool {
@@ -61,13 +70,36 @@ impl Page {
     fn new(text: str) -> Self {
         let raw = text.encode();
         let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+        let layout = units.layout_of(raw, tokens);
+        let braces = [len(tokens) for _ in tokens];
+        let starts = [at for at in range(len(tokens))];
+        let stops = [at + 1 for at in range(len(tokens))];
+        for at in range(1, len(tokens)) {
+            if layout.owners[at - 1] < 0 {
+                starts[at] = starts[at - 1];
+            }
+        }
+        for back in range(1, len(tokens)) {
+            let at = len(tokens) - 1 - back;
+            braces[at] = braces[at + 1];
+            if is_brace(tokens[at].kind, True) {
+                braces[at] = at;
+            }
+            if layout.owners[at + 1] < 0 {
+                stops[at] = stops[at + 1];
+            }
+        }
         return Page(
             raw=raw,
             tokens=tokens,
-            layout=units.layout_of(raw, tokens),
-            spans=[],
-            names=[],
-            seen=set(),
+            layout=layout,
+            lacking=units.lacking(tokens, layout),
+            braces=braces,
+            starts=starts,
+            stops=stops,
+            ends=[0 for _ in tokens],
+            owners=[-1 for _ in tokens],
+            imports=[0 for _ in tokens],
             reliable=len(raw) + 1,
         );
     }
@@ -86,31 +118,24 @@ impl Page {
         return low;
     }
 
-    # Takes out the tokens from `first` up to, but without, `end`, which are in `unit` or in none.
-    fn cut(self, unit: Unit | None, first: int, end: int) {
-        for name in declared.names_in(self.raw, self.tokens, self.layout, unit, first, end) {
-            self.names.append(name);
+    # Takes out the tokens from `first` up to, but without, `end`, which are in the unit `owner`, or
+    # in none.
+    fn cut(self, owner: int, first: int, end: int) {
+        if end > self.ends[first] {
+            self.ends[first] = end;
+            self.owners[first] = owner;
         }
-        self.leave_out(first, end);
-    }
-
-    fn leave_out(self, first: int, end: int) {
-        self.spans.append((self.tokens[first].span[1], self.tokens[end - 1].span[2]));
     }
 
     # Takes out the `import` that begins at the byte `start` and ends at `end`, and its `;`. The
     # parser has understood it, so nobody has to look for names in it.
     fn cut_import(self, start: int, end: int) {
-        let first = self.token_at(start);
-        let mut last = first;
-        while last + 1 < len(self.tokens) and self.tokens[last + 1].span[1] < end {
-            last += 1;
-        }
+        let mut last = self.token_at(end - 1);
         match self.tokens[last + 1].kind {
             TokenKind.Semi => { last += 1; }
             _ => {}
         }
-        self.leave_out(first, last + 1);
+        self.imports[self.token_at(start)] = last + 1;
     }
 
     # Takes out what has the error at the byte `at`: of a function its body, if there is still
@@ -122,26 +147,22 @@ impl Page {
         let token = self.token_at(at);
         let owner = self.blamed(token);
         if owner < 0 {
-            self.cut_rest(token);
+            # All around it that is in no declaration.
+            self.cut(-1, self.starts[token], self.stops[token]);
             return;
         }
-        # One error may lead to others.
-        if owner in self.seen {
-            return;
-        }
-        self.seen.add(owner);
         let unit = self.layout.units[owner];
-        if self.is_open(unit) {
+        if self.lacking[owner] {
             self.reliable = min(self.reliable, self.tokens[unit.first].span[1]);
         }
         if unit.kind == UnitKind.Function {
             let open = self.body_of(unit);
             if open >= 0 and open + 2 < unit.end {
-                self.cut(unit, open + 1, unit.end - 1);
+                self.cut(owner, open + 1, unit.end - 1);
                 return;
             }
         }
-        self.cut(unit, unit.first, unit.end);
+        self.cut(owner, unit.first, unit.end);
     }
 
     # The unit in which something is wrong when that is seen at `token`, or -1. Where one begins,
@@ -160,57 +181,36 @@ impl Page {
         if not begins or before < 0 or before == owner {
             return owner;
         }
-        let unit = self.layout.units[before];
-        return if owner < 0 or self.is_open(unit) { before } else { owner };
-    }
-
-    # Whether a bracket in `unit` is not closed.
-    fn is_open(self, unit: Unit) -> bool {
-        return units.brackets_in(self.tokens, unit.first, unit.end).len() > 0;
+        return if owner < 0 or self.lacking[before] { before } else { owner };
     }
 
     # The `{` of the body of `unit`, or -1 if it is not closed.
     fn body_of(self, unit: Unit) -> int {
-        if is_brace(self.tokens[unit.end - 1].kind, False) {
-            for at in range(unit.word, unit.end - 1) {
-                if is_brace(self.tokens[at].kind, True) {
-                    return at;
-                }
-            }
-        }
-        return -1;
+        let at = self.braces[unit.word];
+        let is_closed = is_brace(self.tokens[unit.end - 1].kind, False) and at < unit.end - 1;
+        return if is_closed { at } else { -1 };
     }
 
-    # Takes out all around the token `at` that is in no declaration.
-    fn cut_rest(self, at: int) {
-        if len(self.spans) > 0 {
-            let (_, done) = self.spans[len(self.spans) - 1];
-            if self.tokens[at].span[2] <= done {
-                return;
-            }
-        }
-        let owners = self.layout.owners;
-        let (mut first, mut end) = (at, at + 1);
-        while first > 0 and owners[first - 1] < 0 {
-            first -= 1;
-        }
-        while end < len(owners) and owners[end] < 0 {
-            end += 1;
-        }
-        self.cut(None, first, end);
+    # The names of the file that the words say which go from the token `first` on.
+    fn names_from(self, first: int, end: int) -> list<str> {
+        let owner = self.owners[first];
+        let unit: Unit | None = if owner < 0 { None } else { self.layout.units[owner] };
+        return declared.names_in(self.raw, self.tokens, self.layout, unit, first, end);
     }
 
     # The text without what goes, or `None` if that may not go, or if nothing does. The bytes from
     # `keep` on have to stay, if that is one of them. `module` is what the parser has made of the
     # text.
-    fn result(self, module: Module, keep: int) -> str | None {
+    fn result(self, blanks: Blanks, module: Module, keep: int) -> str | None {
         let mut changes = False;
         let out = self.raw[:];
-        for span in self.spans {
-            let (start, end) = span;
+        let gone = outermost(self.ends);
+        for piece in gone + outermost(self.imports) {
+            let (start, end) = (self.tokens[piece[0]].span[1], self.tokens[piece[1] - 1].span[2]);
             if start <= keep and keep < end {
                 return None;
             }
+            blanks.looked += end - start;
             for at in range(start, end) {
                 if out[at] != NEW_LINE and out[at] != RETURN and out[at] != SPACE {
                     out[at] = SPACE;
@@ -221,7 +221,14 @@ impl Page {
         if not changes {
             return None;
         }
-        for name in self.names + lost_names(module, out) {
+        # The parser goes on after some mistakes, so what it has understood may go as well.
+        let names = [name.name for name in declared.given_by(module) if out[name.span[1]] == SPACE];
+        for piece in gone {
+            for name in self.names_from(piece[0], piece[1]) {
+                names.append(name);
+            }
+        }
+        for name in names {
             if declared.is_builtin(name) {
                 return None;
             }
@@ -230,18 +237,17 @@ impl Page {
     }
 }
 
-# The names that `module` gives, and that are not in `out` any more. The parser goes on after some
-# mistakes, as after a constant without `const`, and what it has understood then is a name, too.
-fn lost_names(module: Module, out: bytes) -> list<str> {
-    let given = [item.binding() for item in module.imports];
-    for item in module.items {
-        match item {
-            # What it is for has its name from elsewhere.
-            Item.Impl(_) => {}
-            _ => { given.append(item.name()); }
+# The pieces that begin at a token and end at `ends` of that, without those that are in another one.
+fn outermost(ends: list<int>) -> list<tuple<int, int>> {
+    let out: list<tuple<int, int>> = [];
+    let mut done = 0;
+    for first in range(len(ends)) {
+        if ends[first] > done {
+            done = ends[first];
+            out.append((first, done));
         }
     }
-    return [name.name for name in given if out[name.span[1]] == SPACE];
+    return out;
 }
 
 # What a file says when it is parsed on its own: where each error is, and what it is.
@@ -260,7 +266,7 @@ fn errors_in(text: str) -> set<tuple<int, str>> {
 
 impl Blanks {
     pub fn new() -> Self {
-        return Blanks(has_any=False);
+        return Blanks(has_any=False, looked=0);
     }
 
     # The text of a file without what is wrong in it, or `None` if that cannot be done. `text` is
@@ -295,6 +301,6 @@ impl Blanks {
             }
         }
         self.has_any = True;
-        return page.result(module, keep);
+        return page.result(self, module, keep);
     }
 }

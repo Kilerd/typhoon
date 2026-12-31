@@ -159,7 +159,9 @@ fn wrong_elsewhere(files: Files) -> Result<None, str> {
         "import std.time; fn str(a b) {}",
         "fn g() {\n x } fn str(a b) {}",
         "str: int = 1;",
+        "str\n: int = 1;",
         "let str = 1;",
+        "fn a() {\nlet = 1; }\n fn str() {\nlet = 1; }\n  fn b() {\nlet = 1; }",
     ] {
         let told = told_in_file(play, "main.ty", f"{lost}\nfn main() {{ str(1).█ }}");
         want_text(told.text(), "…", f"a builtin name in {repr(lost)}")?;
@@ -169,8 +171,20 @@ fn wrong_elsewhere(files: Files) -> Result<None, str> {
     want_text(after.text(), "…", "a builtin name in the same line")?;
     let below = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█\nstr: int = 1;\n");
     want_text(below.text(), "…", "a builtin name in the next line")?;
+    for lost in ["str: int = 1;", "str\n: int = 1;", "  g(1\n    str: int = 1;"] {
+        let told = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{lost}\n");
+        want_text(told.text(), "…", f"a builtin name in {repr(lost)}, after the cursor")?;
+    }
+    let none = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█; }\nstr\n(2);\n");
+    want_text(f"{none.has('lower')}", "True", "a name that is not lost")?;
     # A name that is lost and means nothing else, and the name of a method, are no reason to say nothing.
-    for lost in ["size: int = 1;", "impl S { fn len(self) { let = 1; } }", "impl S { fn a(self) {} fn str(a b) {} } fn g() {}"] {
+    for lost in [
+        "size: int = 1;",
+        "size\n: int = 1;",
+        "impl S { fn len(self) { let = 1; } }",
+        "impl S { fn a(self) {} fn str(a b) {} } fn g() {}",
+        "fn a() {\nlet = 1; }\n fn size() {\nlet = 1; }\n  fn b() {\nlet = 1; }",
+    ] {
         let told = told_in_file(play, "main.ty", f"{lost}\nstruct S {{ x: int }}\nfn main(s: S) {{ s.█ }}");
         want_text(told.text(), "x …", f"what is there without {repr(lost)}")?;
     }

@@ -301,6 +301,7 @@ SMALL = {
     "complete_members": (201,),
     "complete_file": (3,),
     "complete_broken": (3,),
+    "complete_nested": (3, 2),
     "complete_tuple": (3,),
     "complete_brackets": (3,),
     "complete_prefix": (201,),

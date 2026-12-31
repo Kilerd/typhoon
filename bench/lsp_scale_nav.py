@@ -24,6 +24,7 @@ Again only one thing is twice as large at a time:
     complete_members    methods that a value has
     complete_file       functions before the one with the cursor, which are not checked
     complete_broken     functions with a mistake, in the file and in one that it imports
+    complete_nested     functions with a mistake, each of which is in the one before, and lines in the last one
     complete_tuple      times that a tuple is put into another one twice
     complete_brackets   brackets before the cursor that nobody has closed
     complete_prefix     functions, and letters of the name that is written, which is longer than theirs
@@ -592,6 +593,14 @@ def broken(count: int) -> Load:
     return last_of(f"{count:,}", texts, "2 loads, 1 parses, checked", False)
 
 
+def nested(deep: int, count: int) -> Load:
+    """Each of them begins further right than the one before, and has its `}` in a line that begins
+    further left, so everything up to the end of the last one is in it. It is looked at only once."""
+    heads = lines(deep, lambda i: f"{' ' * i}fn f{i}x() {{\nlet = {i}; }}")
+    last = f"{' ' * deep}fn g() {{\n{lines(count, lambda i: 'g();')}let = 1; }}\n"
+    return last_of(f"{deep:,} with {count:,}", {"u.ty": heads + last}, "2 loads, 1 parses, checked", False)
+
+
 def tuples(count: int) -> Load:
     """The type of the last one is too long to be written, so the server does not know it."""
     text = "fn main() {\n    let t0 = (1, 2);\n" + lines(count, lambda i: f"    let t{i + 1} = (t{i}, t{i});")
@@ -667,6 +676,7 @@ CASES = [
     Case("complete_members", Completion(), members, (10_000,), (20_000,)),
     Case("complete_file", Completion(), long_file, (10_000,), (20_000,)),
     Case("complete_broken", Completion(), broken, (3_000,), (6_000,)),
+    Case("complete_nested", Completion(), nested, (100, 40_000), (200, 80_000)),
     Case("complete_tuple", Completion(), tuples, (100,), (200,)),
     Case("complete_brackets", Completion(), brackets, (50_000,), (100_000,)),
     # With 10,000 names or files, the heap is still so small that each of them costs less. From 20,000

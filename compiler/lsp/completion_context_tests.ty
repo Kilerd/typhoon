@@ -283,6 +283,40 @@ fn test_units() {
     );
 }
 
+# The names of the units of `text` that lack a bracket, if one after the other is looked at, and
+# if all of them are at once.
+fn lacking_in(text: str) -> str {
+    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+    let found = layout(text);
+    let all = units.lacking(tokens, found);
+    let (mut each, mut once) = ("", "");
+    for i in range(len(all)) {
+        let unit = found.units[i];
+        let name = units.name_at(tokens, unit.word + 1);
+        let shown = if name is None { "?" } else { name };
+        if units.brackets_in(tokens, unit.first, unit.end).len() > 0 { each += shown; }
+        if all[i] { once += shown; }
+    }
+    return if each == once { each } else { f"{each}, but {once}" };
+}
+
+fn test_lacking() {
+    check_text(lacking_in("fn a() {}\nfn b() {\nfn c(\nfn d() { x[1); }\nfn e() { ( }\nfn f() {}"), "bc", "one after the other");
+    check_text(lacking_in("impl A {\n    fn b(self) { x; }\n    fn c(self) {\n    fn d(self) {}\n}"), "Ac", "methods");
+    check_text(lacking_in("impl A {\n    fn b(self) { x; }\n    fn c(self) {\n    }\n    fn d(self"), "Ad", "the last one");
+    # Each one is in the one before.
+    check_text(lacking_in("fn a() {\nx; }\n fn b() {\nx; }\n  fn c() {\nx; }\n"), "", "none");
+    check_text(lacking_in("fn a() {\nx; }\n fn b() {\nx; }\n  fn c() {\nx;\n"), "abc", "the innermost one");
+    check_text(lacking_in("fn a() {\nx;\n fn b() {\nx; }\n  fn c() {\nx; }\n"), "a", "the outermost one");
+    check_text(lacking_in("fn a() {\nx; }\n fn b() {\nx;\n  fn c() {\nx; } }\n"), "", "one that is closed later");
+    check_text(lacking_in("(\nfn a() {}\n[\nfn b() {}\nfn c(\n"), "c", "brackets in front of it");
+    # A bracket too much closes nothing, and nothing in front of the declaration either.
+    check_text(lacking_in("(\nfn a() { ) }\n fn b() {\nx; } }\n  fn c() {\nx; ] }"), "", "too many");
+    # One that is closed since another one is around it lacks its own, whatever comes then.
+    check_text(lacking_in("fn a() {\n fn b(\nx }\n"), "b", "closed by the one around");
+    check_text(lacking_in("fn a() {\n fn b(\nx } )\n"), ", but b", "and by one too much");
+}
+
 fn test_brackets() {
     let text = "( [ { ) ] ( } { ] (";
     let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
@@ -306,5 +340,6 @@ pub fn run() {
     test_words();
     test_imports();
     test_units();
+    test_lacking();
     test_brackets();
 }

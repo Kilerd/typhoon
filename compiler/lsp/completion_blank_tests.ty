@@ -1,5 +1,7 @@
 # Self-tests of what is taken out of a file for the checker, `lsp.completion_blank`.
 
+import std.env;
+
 import diag.source_map.SourceMap;
 import diag.types.DiagnosticBag;
 import loader.mod as loader_mod;
@@ -9,6 +11,7 @@ import lsp.completion_blank.Blanks;
 import lsp.tests_support.check_int;
 import lsp.tests_support.check_text;
 import lsp.tests_support.check_true;
+import parser.mod as parser_mod;
 import stdsrc.mod.StdSources;
 
 # `text` with a `~` for each byte that is gone in `rest`. Nothing may move.
@@ -149,6 +152,7 @@ fn test_unusual() {
     for text in [
         "NAME: int = 1;",
         "NAME: int;",
+        "NAME\n: int = 1;",
         "NAME = 1;",
         "other, NAME = 1, 2;",
         "let NAME = 1;",
@@ -184,9 +188,61 @@ fn test_unusual() {
     }
 }
 
+# Functions with a mistake, each of which begins one space further right than the one before, so
+# that all that comes is in it, and `more` in the last one.
+fn nested(names: list<str>, more: str) -> str {
+    let parts: list<str> = [];
+    let mut before = "";
+    for i in range(len(names)) {
+        let rest = if i == len(names) - 1 { more } else { "" };
+        parts.append(f"{before}fn {names[i]}() {{\n{rest}let = 1; }}\n");
+        before += " ";
+    }
+    return "".join(parts);
+}
+
+# In how many bytes something was looked for to take out what is wrong in `text` once.
+fn looked_at(text: str) -> int {
+    let diags = DiagnosticBag.new();
+    let module = parser_mod.parse_module(0, text, diags);
+    let blanks = Blanks.new();
+    let rest = blanks.clean(text, module, [diag for diag in diags.items if diag.is_error()], -1);
+    check_true(rest is not None, "it can be taken out");
+    return blanks.looked;
+}
+
+# Whatever goes with something else is not looked at again, however many are in each other.
+fn test_nested() {
+    check(nested(["a", "b", "c"], ""), "fn a() {/~~~ ~ ~~ ~/ ~~ ~~~ ~/~~~ ~ ~~ ~/  ~~ ~~~ ~/~~~ ~ ~~ }/");
+    check(nested(["a", "len", "c"], ""), "nothing");
+    check(nested(["a", "b", "len"], ""), "nothing");
+    # That name is still there.
+    check(nested(["len", "b"], ""), "fn len() {/~~~ ~ ~~ ~/ ~~ ~~~ ~/~~~ ~ ~~ }/");
+    check(nested(["a", "b"], "  import std.fs as len;\n"), "fn a() {/~~~ ~ ~~ ~/ ~~ ~~~ ~/  ~~~~~~ ~~~~~~ ~~ ~~~~/~~~ ~ ~~ }/");
+    # Only a line further right than the innermost of them is in one.
+    check(nested(["a", "b"], "") + " let len = 1;\n", "nothing");
+    check(nested(["a", "b"], "") + "  let len = 1;\n", "~~ ~~~ ~/~~~ ~ ~~ ~/ ~~ ~~~ ~/~~~ ~ ~~ ~/  ~~~ ~~~ ~ ~~/");
+    # The whole of the second one goes, and the body of the first one, which ends before its `}`.
+    check("fn a() {\nlet = 1; }\n struct b {\nc d }\n", "fn a() {/~~~ ~ ~~ ~/ ~~~~~~ ~ ~/~ ~ ~/ => ~~ ~~~ ~/~~~ ~ ~~ ~/ ~~~~~~ ~ ~/~ ~ ~/");
+    # Both pieces begin with the same word, and the error in the string is the first one. The larger
+    # piece goes, whichever comes last.
+    check("fn a() {\n  struct b {\n  }\n  \"\\q\";\n}\n", "fn a() {/  ~~~~~~ ~ ~/  ~/  ~~~~~/}/");
+    let count = if env.get("TYPHOON_GC_STRESS") is None { 100 } else { 10 };
+    let names = [f"w{i}" for i in range(count)];
+    for more in ["", "".join([f"    x({i});\n" for i in range(20 * count)])] {
+        let text = nested(names, more);
+        let (looked, size) = (looked_at(text), text.byte_len());
+        check_true(looked > size // 2 and looked <= size, f"{looked} bytes of {size}");
+        # The same with a declaration that goes as a whole.
+        let other = text + " struct Other {\na b }\n";
+        check_true(looked_at(other) <= 2 * other.byte_len(), "not more than twice");
+    }
+}
+
 pub fn run() {
     test_functions();
     test_others();
     test_refused();
     test_unusual();
+    test_nested();
 }

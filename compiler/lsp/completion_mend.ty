@@ -81,6 +81,8 @@ struct Mending {
     bytes: int
     # Where the first error of the last attempt is, in what was parsed.
     wrong: int
+    # What the parser has made of the declaration as it is, with all of its mistakes.
+    given: Module | None
 }
 
 impl Mending {
@@ -96,6 +98,9 @@ impl Mending {
         self.bytes += source.byte_len();
         let bag = diag_types.DiagnosticBag.new();
         let tree = parser_mod.parse_module(0, source, bag);
+        if self.given is None {
+            self.given = tree;
+        }
         for diag in bag.items {
             if diag.is_error() {
                 let span = diag_primary_span(diag);
@@ -150,7 +155,15 @@ impl Mending {
     # Then its name would be nowhere, or mean something else. `open` are the brackets around the
     # name. In front of a block, the methods there do not matter.
     fn loses_a_name(self, open: Brackets) -> bool {
-        let (c, unit) = (self.cursor, self.unit);
+        let (c, unit, given) = (self.cursor, self.unit, self.given);
+        if given is not None {
+            let from_here = self.before.byte_len() + c.start - self.start;
+            for name in declared.given_by(given) {
+                if name.span[1] > from_here {
+                    return True;
+                }
+            }
+        }
         if open.counts[3] > 0 and declared.is_any_in(c.tokens, c.token + 1, unit.end) {
             return True;
         }
@@ -462,6 +475,7 @@ pub fn mend(c: Cursor) -> Mended | None {
         parses=0,
         bytes=0,
         wrong=-1,
+        given=None,
     );
     let kept = mending.keep_rest();
     return if kept is None { mending.cut_rest() } else { kept };
