@@ -305,3 +305,114 @@ jobs:
         run: |
           python3 bench/compile_time.py --check --no-go --tolerance 1.0 \
             --typhoon /tmp/typhoon-bootstrap/stage2
+
+      # The compiler that `vscode-extension` runs its tests with. `overwrite` lets
+      # this job replace its own artifact when it is run again.
+      - name: Upload the stage2 compiler
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typhoon-stage2
+          path: /tmp/typhoon-bootstrap/stage2
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # The VS Code extension (editors/vscode): its own tests, and then the package as
+  # a user installs it, with the compiler that `bootstrap` built from this same
+  # commit, in the oldest VS Code it is for (editors/vscode/test/vscode.json). The
+  # package is made once and nothing is published.
+  #
+  # The two caches are only there for later runs of the same pull request, as this
+  # workflow never runs on master. The time limit is twice what a run takes
+  # without them.
+  vscode-extension:
+    name: vscode-extension
+    needs: bootstrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: editors/vscode
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Download the stage2 compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: typhoon-stage2
+          path: ${{ runner.temp }}/typhoon-stage2
+
+      # An artifact does not keep the permission to execute.
+      - name: Check the compiler
+        working-directory: .
+        run: |
+          compiler="$RUNNER_TEMP/typhoon-stage2/stage2"
+          chmod +x "$compiler"
+          python3 .github/scripts/package_release.py check-deps \
+            --binary "$compiler" --platform linux-x86_64
+          "$compiler" --version
+          echo "TYPHOON=$compiler" >> "$GITHUB_ENV"
+
+      - name: Set up Node
+        id: node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Cache the npm packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('editors/vscode/package-lock.json') }}
+
+      # test/host/run.mjs checks the SHA-256 of what is in the cache in every run.
+      - name: Cache VS Code
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/typhoon-vscode
+          key: vscode-${{ hashFiles('editors/vscode/test/vscode.json') }}
+
+      - name: Install the dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Compile
+        run: npm run compile
+
+      - name: Test starting and stopping the server
+        run: |
+          node --test test/lifecycle.mjs
+          node --test test/server.mjs
+
+      - name: Test the scopes of the grammar
+        run: npx vscode-tmgrammar-test 'test/grammar/*.ty'
+
+      - name: Compare the grammar with the words of the compiler
+        run: node test/keywords.mjs
+
+      - name: Test the speed of the grammar
+        run: node test/grammar-speed.mjs
+
+      - name: Highlight the examples and the compiler
+        run: node test/corpus.mjs
+
+      - name: Package
+        run: npx vsce package --out "$RUNNER_TEMP/typhoon.vsix"
+
+      - name: Check the package
+        run: node test/manifest.mjs "$RUNNER_TEMP/typhoon.vsix"
+
+      - name: Smoke-test the protocol
+        run: node test/smoke.mjs
+
+      - name: Test the package in VS Code
+        run: node test/host/run.mjs "$RUNNER_TEMP/typhoon.vsix"
+
+      - name: Check that git ignores everything that was built
+        working-directory: .
+        run: test -z "$(git status --porcelain)"
