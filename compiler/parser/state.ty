@@ -32,6 +32,8 @@ pub struct Parser {
     silence: int
     nesting: int
     depth_exceeded: bool
+    # The byte at which each declaration of the file begins, also if nothing comes of it.
+    begins: list<int>
     diags: diag_types.DiagnosticBag
 }
 
@@ -52,8 +54,14 @@ impl Parser {
             silence=0,
             nesting=0,
             depth_exceeded=False,
+            begins=[],
             diags=diags,
         );
+    }
+
+    # A declaration begins here, whatever comes of it.
+    pub fn begin_decl(self) {
+        self.begins.append(self.tokens[self.pos].span[1]);
     }
 
     pub fn diag_count(self) -> int {

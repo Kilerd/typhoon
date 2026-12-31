@@ -485,6 +485,16 @@ fn test_nesting_and_stray_semi() {
     let _ = parse_err_first("fn f() {};\n", "unnecessary `;`", "trailing semi");
 }
 
+# The parser says where each declaration begins, also if it makes nothing of it.
+fn test_begins() {
+    let text = "import a;\npub fn b() {}\n@derive(Eq)\nstruct c {}\nlet d = 1;\n  e: int;\nf(1\n  g\n: int;\n}\nh i;\nfn j() {\nfn k() {}";
+    let begins: list<int> = [];
+    let _ = parser_mod.parse_noting(0, text, diag_types.DiagnosticBag.new(), begins);
+    let raw = text.encode();
+    let words = [raw[at:].decode_lossy().split("\n")[0] for at in begins];
+    check_eq_str("/".join(words), "import a;/pub fn b() {}/@derive(Eq)/struct c {}/let d = 1;/e: int;/g/fn j() {", "where declarations begin");
+}
+
 pub fn run_parser_p1_self_test() {
     test_imports();
     test_types();
@@ -495,4 +505,5 @@ pub fn run_parser_p1_self_test() {
     test_union_and_enum_errors();
     test_extern_blocks();
     test_nesting_and_stray_semi();
+    test_begins();
 }
