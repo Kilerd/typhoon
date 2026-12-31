@@ -1,7 +1,7 @@
-# What the builtin types have: the methods of their values, and the functions of the types
-# themselves. The checker knows these names one by one, wherever it checks a call. Here they
-# are in one place, for whoever asks which there are; `sema.builtin_members_tests` holds the
-# two together.
+# What there is without any declaration: functions and types, the methods of the values of these
+# types, and the functions of the types themselves. The checker knows these names one by one,
+# wherever it checks a call. Here they are in one place, for whoever asks which there are;
+# `sema.builtin_members_tests` holds the two together.
 
 pub struct Builtin {
     name: str
@@ -123,4 +123,54 @@ pub fn has(of: str, name: str) -> bool {
         }
     }
     return False;
+}
+
+# The functions that need no `import`, also those that are called like a type.
+pub fn functions() -> list<str> {
+    return [
+        "print", "eprint", "len", "range", "float", "int", "bool", "str", "bytes", "ord", "chr",
+        "sorted", "abs", "min", "max", "repr", "hash", "panic", "set", "list", "dict", "tuple",
+    ];
+}
+
+# The types that anybody can write.
+pub fn types() -> list<str> {
+    return ["int", "float", "bool", "str", "bytes", "list", "tuple", "dict", "set", "Result", "c_ptr"];
+}
+
+# The types for the functions of an `extern` block.
+pub fn types_of_c() -> list<str> {
+    return ["c_int", "c_str"];
+}
+
+# The types that are names for something that there is not yet.
+pub fn types_to_come() -> list<str> {
+    return ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"];
+}
+
+# Whether `name` means something where nobody has declared it.
+pub fn is_known(name: str) -> bool {
+    return name in functions() or name in types() or name in types_of_c() or name in types_to_come();
+}
+
+# What a builtin function takes and returns. `T` is any type that it is defined for.
+pub fn signature_of(name: str) -> str | None {
+    match name {
+        "print" | "eprint" => { return f"fn {name}(value: T, ...)"; }
+        "len" => { return "fn len(value: T) -> int"; }
+        "range" => { return "fn range(start: int = 0, stop: int, step: int = 1)"; }
+        "float" | "int" => { return f"fn {name}(value: T) -> {name}"; }
+        "str" | "repr" => { return f"fn {name}(value: T) -> str"; }
+        "hash" => { return "fn hash(value: T) -> int"; }
+        "abs" => { return "fn abs(value: T) -> T"; }
+        "min" | "max" => { return f"fn {name}(a: T, b: T) -> T"; }
+        "sorted" => { return "fn sorted(items: list<T>) -> list<T>"; }
+        "ord" => { return "fn ord(s: str) -> int"; }
+        "chr" => { return "fn chr(n: int) -> str"; }
+        "bytes" => { return "fn bytes() -> bytes"; }
+        "set" => { return "fn set() -> set<T>"; }
+        "dict" => { return "fn dict() -> dict<K, V>"; }
+        "panic" => { return "fn panic(msg: str)"; }
+        _ => { return None; }
+    }
 }

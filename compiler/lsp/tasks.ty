@@ -1,8 +1,12 @@
 # Requests that take more than a moment. They wait in a queue, and are done a step at a time,
-# so that the input and the checks have their turns in between. Only the first one has got
-# anywhere: the others do not take up more than their places.
+# so that the input and the checks have their turns in between.
+#
+# What can be written at a cursor is done in one step, and as somebody is typing, it comes
+# before the others. Of these only the first one has got anywhere, and it goes on again after a
+# few steps or a moment, however many completions there are.
 
 import lsp.answer.Answer;
+import lsp.completion.Completion;
 import lsp.documents.Document;
 import lsp.edits.Obstacle;
 import lsp.held;
@@ -14,6 +18,7 @@ import lsp.references.Progress;
 import lsp.references.References;
 import lsp.rename.Rename;
 import lsp.trial.World;
+import lsp.work.NS_PER_MS;
 import lsp.work.Root;
 
 # So many can wait.
@@ -27,6 +32,11 @@ pub const MAX_INPUTS: int = 32;
 
 # How often one starts at most, if files change on disk all the time.
 pub const MAX_ATTEMPTS: int = 3;
+
+# So many completions are done in a row while something else waits, and they do not keep it
+# waiting for longer than so many milliseconds.
+pub const MAX_QUICK: int = 4;
+pub const MAX_SLOW_MS: int = 1000;
 
 # ---- Whose turn it is ----
 
@@ -80,6 +90,7 @@ pub union TaskWork {
     Done
     References(References)
     Rename(Rename)
+    Completion(Completion)
 }
 
 fn cost(kept: Held) -> str {
@@ -93,6 +104,7 @@ impl TaskWork {
             TaskWork.Done => { return TaskWork.Done; }
             TaskWork.References(work) => { return TaskWork.References(work.again()); }
             TaskWork.Rename(work) => { return TaskWork.Rename(work.again()); }
+            TaskWork.Completion(work) => { return TaskWork.Completion(work); }
         }
     }
 
@@ -102,23 +114,24 @@ impl TaskWork {
             TaskWork.Done => { return "nothing"; }
             TaskWork.References(work) => { return f"references {work.stage.name}"; }
             TaskWork.Rename(work) => { return f"rename {work.phase.name}"; }
+            TaskWork.Completion(_) => { return "completion"; }
         }
     }
 
     # How much it keeps, for the log.
     pub fn cost(self) -> str {
         match self {
-            TaskWork.Done => { return "nothing"; }
+            TaskWork.Done | TaskWork.Completion(_) => { return "nothing"; }
             TaskWork.References(work) => { return cost(work.held); }
             TaskWork.Rename(work) => { return cost(work.held); }
         }
     }
 
     # Does the next step for the name at `position` of `document`, about which `root` is asked if
-    # there is one.
+    # there is one. A completion has no steps, see `Session.complete`.
     pub fn step(self, world: World, document: Document, position: Position, root: Root | None) -> Progress {
         match self {
-            TaskWork.Done => { return Progress.Failed("the request is over"); }
+            TaskWork.Done | TaskWork.Completion(_) => { return Progress.Failed("the request is over"); }
             TaskWork.References(work) => { return work.step(world, document, position, root); }
             TaskWork.Rename(work) => { return work.step(world, document, position, root); }
         }
@@ -133,7 +146,7 @@ impl TaskWork {
         inodes: dict<str, tuple<str, str>>,
     ) -> Obstacle | None {
         match self {
-            TaskWork.Done => {}
+            TaskWork.Done | TaskWork.Completion(_) => {}
             TaskWork.References(work) => { work.write(out, world, document); }
             TaskWork.Rename(work) => { return work.write(out, world, inodes); }
         }
@@ -172,20 +185,58 @@ impl Task {
     pub fn new(id: RequestId, uri: str, position: Position, work: TaskWork) -> Self {
         return Task(id=id, uri=uri, position=position, work=work, attempt=Attempt.new(1));
     }
+
+    fn is_quick(self) -> bool {
+        match self.work {
+            TaskWork.Completion(_) => { return True; }
+            _ => { return False; }
+        }
+    }
 }
 
 pub struct TaskQueue {
     # In the order in which they came.
     items: list<Task>
+    # How many completions were done since something else had a step, and since when that waits
+    # for the next one, in nanoseconds. That counts from when it came if nothing did before.
+    quick_steps: int
+    slow_since: int
 }
 
 impl TaskQueue {
     pub fn new() -> Self {
-        return TaskQueue(items=[]);
+        return TaskQueue(items=[], quick_steps=0, slow_since=0);
     }
 
     pub fn is_empty(self) -> bool {
         return len(self.items) == 0;
+    }
+
+    # The number of the first one that is a completion, or that is none, or `None`.
+    fn first(self, is_quick: bool) -> int | None {
+        for i in range(len(self.items)) {
+            if self.items[i].is_quick() == is_quick {
+                return i;
+            }
+        }
+        return None;
+    }
+
+    # The number of the one whose turn it is at the time `now`, or `None` if there is none. The
+    # caller does a step for it.
+    pub fn take(self, now: int) -> int | None {
+        let (quick, slow) = (self.first(True), self.first(False));
+        if slow is None {
+            return quick;
+        }
+        let is_late = self.slow_since + MAX_SLOW_MS * NS_PER_MS <= now;
+        if quick is None or is_late or self.quick_steps >= MAX_QUICK {
+            self.quick_steps = 0;
+            self.slow_since = now;
+            return slow;
+        }
+        self.quick_steps += 1;
+        return quick;
     }
 
     fn find(self, id: RequestId) -> int | None {
@@ -220,10 +271,15 @@ impl TaskQueue {
         return None;
     }
 
-    # Lets `task` wait, or answers it with an error in `outbox`. `wrong` as in `refusal`.
-    pub fn add(self, task: Task, wrong: str | None, outbox: list<str>) {
+    # Lets `task` wait from the time `now` on, or answers it with an error in `outbox`. `wrong` as
+    # in `refusal`.
+    pub fn add(self, task: Task, wrong: str | None, outbox: list<str>, now: int) {
         let refused = self.refusal(task, wrong);
         if refused is None {
+            if not task.is_quick() and self.first(False) is None {
+                self.quick_steps = 0;
+                self.slow_since = now;
+            }
             self.items.append(task);
         } else {
             outbox.append(protocol.error_message(task.id, refused[0], refused[1]));

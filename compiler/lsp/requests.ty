@@ -23,7 +23,7 @@ impl Features {
             "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
             "textDocument/hover" | "textDocument/definition" => { return True; }
             "textDocument/documentSymbol" | "textDocument/references" => { return True; }
-            "textDocument/rename" => { return True; }
+            "textDocument/rename" | "textDocument/completion" => { return True; }
             "textDocument/prepareRename" => { return self.with_prepare; }
             "workspace/textDocumentContent" => { return self.with_contents; }
             _ => { return False; }
@@ -51,6 +51,14 @@ impl Features {
         w.field_bool("definitionProvider", True);
         w.field_bool("referencesProvider", True);
         w.field_bool("documentSymbolProvider", True);
+        w.key("completionProvider");
+        w.begin_object();
+        w.key("triggerCharacters");
+        w.begin_array();
+        w.str(".");
+        w.end_array();
+        w.field_bool("resolveProvider", False);
+        w.end_object();
         if self.with_prepare {
             w.key("renameProvider");
             w.begin_object();
@@ -100,6 +108,7 @@ fn needs_params(method: str) -> bool {
         "textDocument/references" | "textDocument/prepareRename" | "textDocument/rename" => {
             return True;
         }
+        "textDocument/completion" => { return True; }
         _ => { return False; }
     }
 }
@@ -134,10 +143,15 @@ pub fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
     return Ok((uri, Position(line=line, character=coordinate(position, "character")?)));
 }
 
+# The `context` of a question, which is an object if it is there.
+pub fn context_in(params: JsonValue) -> Result<Field, str> {
+    return Field(name="context", value=params.field("context")).object();
+}
+
 # Whether the client wants to see the places as well where something is declared. The language
 # server protocol says so in a `context`, which must be there; one that is not says no.
 pub fn wants_declaration(params: JsonValue) -> Result<bool, str> {
-    return Field(name="context", value=params.field("context")).object()?.inner("includeDeclaration").flag();
+    return context_in(params)?.inner("includeDeclaration").flag();
 }
 
 # The name that something is to get. What the user has typed may be no name at all, which is

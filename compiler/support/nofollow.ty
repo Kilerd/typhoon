@@ -15,6 +15,7 @@ extern rt {
     fn typhoon_fmt_list_dir_nofollow(path: c_str) -> c_str;
     fn typhoon_fmt_read_nofollow(path: c_str) -> c_str;
     fn typhoon_lsp_probe_write(path: c_str) -> c_str;
+    fn typhoon_lsp_read_at_most(path: c_str, limit: c_int) -> c_str;
 }
 
 const HAS_NUL: str = "the path has a NUL character";
@@ -204,6 +205,36 @@ pub fn read(path: str) -> ReadResult {
     return parse_read(rt.typhoon_fmt_read_nofollow(path));
 }
 
+# A regular file that is read if it is not too long.
+pub union CappedRead {
+    Text(str)
+    TooLong
+    # The path is or goes through a link.
+    Symlink
+    Error(why: str)
+}
+
+# `read` for a file of at most `limit` bytes. No more than one byte after them is looked at,
+# however long the file is.
+pub fn read_at_most(path: str, limit: int) -> CappedRead {
+    if not fits_c(path) {
+        return CappedRead.Error(why=HAS_NUL);
+    }
+    return parse_capped(rt.typhoon_lsp_read_at_most(path, limit));
+}
+
+# What `parse_read` takes, or `"B:"`.
+fn parse_capped(text: str) -> CappedRead {
+    if text == "B:" {
+        return CappedRead.TooLong;
+    }
+    match parse_read(text) {
+        ReadResult.Text(identity=_, content=content) => { return CappedRead.Text(content); }
+        ReadResult.Symlink => { return CappedRead.Symlink; }
+        ReadResult.Error(message=why) => { return CappedRead.Error(why=why); }
+    }
+}
+
 # The device and the inode in the identity of a file, as `read` returns it.
 pub fn inode_of(identity: str) -> tuple<str, str> {
     let (dev, ino, _) = split_three(identity);
@@ -337,6 +368,15 @@ fn show_read(text: str) -> str {
     }
 }
 
+fn show_capped(text: str) -> str {
+    match parse_capped(text) {
+        CappedRead.Text(content) => { return repr(content); }
+        CappedRead.TooLong => { return "too long"; }
+        CappedRead.Symlink => { return "symlink"; }
+        CappedRead.Error(why=why) => { return f"error: {why}"; }
+    }
+}
+
 fn check(actual: str, expected: str) {
     if actual != expected {
         eprint(f"nofollow self-test failed: got {repr(actual)}, expected {repr(expected)}");
@@ -388,8 +428,26 @@ fn test_identities() {
     }
 }
 
+fn test_capped() {
+    check(show_capped("B:"), "too long");
+    check(show_capped("OK:1:2:420\n中\nB:"), repr("中\nB:"));
+    check(show_capped("OK:1:2:420\n"), "\"\"");
+    check(show_capped("E:symlink"), "symlink");
+    check(show_capped("E:13:permission denied"), "error: permission denied");
+    check(show_capped("B"), "error: unexpected runtime reply");
+    match read_at_most("a\0b", 1) {
+        CappedRead.Error(why=why) => { check(why, HAS_NUL); }
+        _ => { check("read", "an error"); }
+    }
+    match read_at_most("/", -1) {
+        CappedRead.Error(why=why) => { check(why, "the limit is out of range"); }
+        _ => { check("read", "an error"); }
+    }
+}
+
 pub fn run_nofollow_self_test() {
     test_identities();
+    test_capped();
     check(show_list("L:"), "symlink");
     check(show_list("E:2:not found"), "error: not found");
     check(show_list("E:invalid UTF-8 in directory entry"), "error: invalid UTF-8 in directory entry");

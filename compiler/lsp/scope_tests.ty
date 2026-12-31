@@ -1,0 +1,398 @@
+# Self-tests of what the name at a cursor is in the syntax tree, and of the variables there,
+# `lsp.completion_scope`.
+
+import std.env;
+
+import ast.items.Item;
+import diag.types as diag_types;
+import lsp.completion_scope as scopes;
+import lsp.completion_scope.LocalKind;
+import lsp.completion_scope.NameKind;
+import lsp.completion_scope.Scope;
+import lsp.completion_tests_support.NAME;
+import lsp.completion_tests_support.split;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.fail;
+import parser.mod as parser_mod;
+
+struct Read {
+    scope: Scope | None
+    source: bytes
+}
+
+# What the name at the cursor is in a source that has no syntax error.
+fn read(marked: str, outer: Item | None) -> Read {
+    let (text, at) = split(marked);
+    let raw = text.encode();
+    let source = raw[:at] + NAME.encode() + raw[at:];
+    let diags = diag_types.DiagnosticBag.new();
+    let tree = parser_mod.parse_module(0, source.decode_lossy(), diags);
+    if diags.has_errors() {
+        fail(f"{repr(marked)}: {diags.items[0].message}");
+    }
+    return Read(scope=scopes.scope_at(tree, at, outer), source=source);
+}
+
+fn show_kind(scope: Scope) -> str {
+    let mut text = scope.kind.name.lower();
+    if scope.is_value {
+        text += " after a value";
+    } else if len(scope.left) > 0 {
+        text += " after " + ".".join(scope.left);
+    }
+    if scope.has_arguments {
+        text += "<>";
+    }
+    if scope.is_called {
+        text += ", called";
+    }
+    return if scope.is_stored { text + ", stored" } else { text };
+}
+
+# Checks what the name is.
+fn check(marked: str, expected: str) {
+    let scope = read(marked, None).scope;
+    let found = if scope is None { "nothing" } else { show_kind(scope) };
+    check_text(found, expected, f"what is in {repr(marked)}");
+}
+
+fn check_all(expected: str, sources: list<str>) {
+    for marked in sources {
+        check(marked, expected);
+    }
+}
+
+# Checks which variables there are: `a: int`, `T type`, `f descriptor`. A later one of the same
+# name is the one that counts.
+fn check_locals(marked: str, expected: str) {
+    let found = read(marked, None);
+    let scope = found.scope;
+    if scope is None {
+        fail(f"no name in {repr(marked)}");
+        return;
+    }
+    let parts: list<str> = [];
+    for local in scope.locals {
+        let ty = local.ty;
+        let mut text = local.name;
+        if ty is not None {
+            let (start, end) = ty;
+            text += ": " + found.source[start:end].decode_lossy();
+        }
+        if local.kind != LocalKind.Variable {
+            text += " " + local.kind.name.lower();
+        }
+        parts.append(text);
+    }
+    check_text(", ".join(parts), expected, f"the variables in {repr(marked)}");
+}
+
+fn test_declared() {
+    check_all(
+        "declared",
+        [
+            "fn █() {}",
+            "fn f(█: int) {}",
+            "fn f<█>() {}",
+            "struct █ {}",
+            "struct S { █: int }",
+            "struct S<█> {}",
+            "union █ { A }",
+            "union U { █ }",
+            "union U { A(█: int) }",
+            "enum █ { A }",
+            "enum E { █ }",
+            "enum E { A = 1, █ = 2 }",
+            "trait █ {}",
+            "trait T { fn █(self); }",
+            "impl A { fn █() {} }",
+            "const █: int = 1;",
+            "extern █ {}",
+            "extern a { fn █(); }",
+            "extern a { fn f(█: int); }",
+            "fn f() { let █ = 1; }",
+            "fn f() { let (a, █) = b; }",
+            "fn f() { for █ in a {} }",
+            "fn f() { [1 for █ in a]; }",
+            "fn f() { g(█=1); }",
+            "fn f() { const for █ in @fields(T) {} }",
+            "fn f() { const match a as █(b) {} }",
+            "fn f() { const match a as b(█) {} }",
+            "fn f() { const match T { list<█> => {} } }",
+            "fn f() { const match T { █ | None => {} } }",
+            "fn f() -> T { const build T for █ { 1 } }",
+            "fn f() { match a { A.B(█=c) => {} } }",
+        ],
+    );
+}
+
+fn test_types() {
+    check_all(
+        "type",
+        [
+            "fn f(a: █) {}",
+            "fn f() -> █ {}",
+            "fn f() -> int | █ {}",
+            "fn f() -> list<█> {}",
+            "fn f() -> dict<int, list<█>> {}",
+            "struct S { a: █ }",
+            "union U { A(█) }",
+            "union U { A(a: █) }",
+            "enum E: █ { A = 1 }",
+            "const A: █ = 1;",
+            "impl T for █ {}",
+            "impl A<█> {}",
+            "trait T { fn f(self) -> █; }",
+            "extern a { fn f() -> █; }",
+            "extern a { fn f(a: █); }",
+            "fn f() { let a: █ = 1; }",
+            "fn f() { g<█>(1); }",
+            "fn f() { a.g<█>(1); }",
+            "fn f() { Box<█>.new(1); }",
+            "fn f() { Box<█>.new; }",
+            "fn f() { █<int>.new(1); }",
+            "fn f() { const match █ { _ => {} } }",
+            "fn f() { const match T { █ => {} } }",
+            "fn f() { const for f in @fields(█) {} }",
+            "fn f() { const for f in @members(█) {} }",
+            "fn f() { const for f in @tuple_fields(█) {} }",
+            "fn f() { const for f in @variants(█) {} }",
+            "fn f() { print(@type_name(█)); }",
+            "fn f() -> T { const build █ for f { 1 } }",
+        ],
+    );
+    check_all("implemented", ["impl █ {}", "impl █<T> {}"]);
+    check_all("trait", ["fn f<T: █>() {}", "fn f<T: A + █>() {}", "impl █ for A {}", "impl<T: █> A<T> {}", "struct S<T: █> {}"]);
+    check("fn f(a: geo.█) {}", "type after geo");
+    check("fn f() { let a: list<geo.█> = 1; }", "type after geo");
+    check("fn f() { geo.█<int>.new(1); }", "type after geo");
+    check("impl geo.█ for A {}", "trait after geo");
+    check("impl geo.█ {}", "implemented after geo");
+    check("fn f<T: geo.█>() {}", "trait after geo");
+    check("fn f() { const match T { geo.█ => {} } }", "type after geo");
+}
+
+fn test_patterns() {
+    check_all(
+        "pattern",
+        [
+            "fn f() { match a { █ => {} } }",
+            "fn f() { match a { Ok(█) => {} } }",
+            "fn f() { match a { (1, █) => {} } }",
+            "fn f() { match a { A.B(█) => {} } }",
+            "fn f() { match a { A.B(c=█) => {} } }",
+            "fn f() { match a { 1 | █ => {} } }",
+            "fn f() { match a { █.B => {} } }",
+            "fn f() { if let █ = a {} }",
+            "fn f() { while let Ok(█) = a {} }",
+            "fn f() { let b = match a { █ => { 1 } }; }",
+        ],
+    );
+    check("fn f() { match a { A.█ => {} } }", "pattern after A");
+    check("fn f() { match a { geo.A.█(b) => {} } }", "pattern after geo.A");
+    check("fn f() { match a { geo.█.B => {} } }", "pattern after geo");
+}
+
+fn test_values() {
+    check_all(
+        "value",
+        [
+            "const A: int = █;",
+            "struct S { a: int = █ }",
+            "fn f(a: int = █) {}",
+            "enum E: int { A = █ }",
+            "fn f() { return █; }",
+            "fn f() { let a = █; }",
+            "fn f() { let a: int = █; }",
+            "fn f() { a = █; }",
+            "fn f() { a += █; }",
+            "fn f() { if █ {} }",
+            "fn f() { if a {} else if █ {} }",
+            "fn f() { while █ {} }",
+            "fn f() { for a in █ {} }",
+            "fn f() { match █ { _ => {} } }",
+            "fn f() { match a { _ if █ => {} } }",
+            "fn f() { if let b = █ {} }",
+            "fn f() { while let b = █ {} }",
+            "fn f() { g(█); }",
+            "fn f() { g(a=█); }",
+            "fn f() { Box<int>.new(█); }",
+            "fn f() { a[█]; }",
+            "fn f() { a[█:]; }",
+            "fn f() { a[:█]; }",
+            "fn f() { a + █; }",
+            "fn f() { a and █; }",
+            "fn f() { a < █; }",
+            "fn f() { a < b < █; }",
+            "fn f() { not █; }",
+            "fn f() { [█, 1]; }",
+            "fn f() { let a = {█}; }",
+            "fn f() { let a = {█: 1}; }",
+            "fn f() { let a = {1: █}; }",
+            "fn f() { (1, █); }",
+            "fn f() { Ok(█); }",
+            "fn f() { f\"{█}\"; }",
+            "fn f() { [█ for a in b]; }",
+            "fn f() { [1 for a in █]; }",
+            "fn f() { [1 for a in b if █]; }",
+            "fn f() { const if █ {} }",
+            "fn f() { const if a {} else const if █ {} }",
+            "fn f() { const match █ as a(b) {} }",
+            "fn f() { const for f in @variant_fields(█) {} }",
+            "fn f() { print(@field(█, a)); }",
+            "fn f() { print(@field(a, █)); }",
+            "fn f() { @compile_error(█); }",
+            "fn f() { print(@union_tag(█)); }",
+        ],
+    );
+    check_all(
+        "statement",
+        [
+            "fn f() { █ }",
+            "fn f() { █; }",
+            "fn f() { a;\n█ }",
+            "fn f() { █ + 1; }",
+            "fn f() { █ = 1; }",
+            "fn f() { █ += 1; }",
+            "fn f() { █(1); }",
+            "fn f() { █, a = 1, 2; }",
+            "fn f() { if a { █ } }",
+            "fn f() { if a {} else { █ } }",
+            "fn f() { for a in b { █ } }",
+            "fn f() { while let a = b { █ } }",
+            "fn f() { if let a = b { █ } else {} }",
+            "fn f() { if let a = b {} else { █ } }",
+            "fn f() { if a {} else if let a = b { █ } }",
+            "fn f() { const for f in @fields(T) { █ } }",
+            "impl A { fn f(self) { █ } }",
+            "trait T { fn f(self) { █ } }",
+        ],
+    );
+}
+
+fn test_after() {
+    check("fn f() { a.█ }", "value after a");
+    check("fn f() { a.b.█ }", "value after a.b");
+    check("fn f() { a.b.c.█ }", "value after a value");
+    check("fn f() { a().█ }", "value after a value");
+    check("fn f() { a.b().█ }", "value after a value");
+    check("fn f() { a[0].█ }", "value after a value");
+    check("fn f() { \"a\".█ }", "value after a value");
+    check("fn f() { a?.█ }", "value after a value");
+    check("fn f() { (a).█ }", "value after a");
+    check("fn f() { Box<int>.█ }", "value after Box<>");
+    check("fn f() { Box<int>.█(1) }", "value after Box<>");
+    check("fn f() { geo.Box<int>.█ }", "value after geo.Box<>");
+    check("fn f() { f\"{a.█}\" }", "value after a");
+    check("fn f() { a.█.b.c() }", "value after a");
+    # How it is used.
+    check("fn f() { a.█() }", "value after a, called");
+    check("fn f() { a.█<int>() }", "value after a, called");
+    check("fn f() { (a.█)() }", "value after a, called");
+    check("fn f() { a.█().b }", "value after a, called");
+    check("fn f() { a.█[0]() }", "value after a");
+    check("fn f() { g(a.█) }", "value after a");
+    check("fn f() { a.█ = 1; }", "value after a, stored");
+    check("fn f() { a.█ += 1; }", "value after a, stored");
+    check("fn f() { a.█, b = 1, 2; }", "value after a, stored");
+    check("fn f() { (b, (c, a.█)) = d; }", "value after a, stored");
+    check("fn f() { a.█.b = 1; }", "value after a");
+    check("fn f() { a.█[0] = 1; }", "value after a");
+    check("fn f() { b[a.█] = 1; }", "value after a");
+    check("fn f() { b = a.█; }", "value after a");
+}
+
+fn test_locals() {
+    check_locals("fn f<T, U: Eq>(a: list<T>, b: int = 1) { █ }", "T type, U type, a: list<T>, b: int");
+    check_locals("fn f<T>(a: int, b: █) {}", "T type");
+    check_locals("fn f(a: int, b: int = █) {}", "");
+    check_locals("impl<T> A<T> { fn f(self, a: T) { █ } }", "T type, self, a: T");
+    check_locals("fn f() { let a = 1; let b: int = █; let c = 2; }", "a");
+    check_locals("fn f() { let a: str = \"\"; let (b, mut c) = d; █ }", "a: str, b, c");
+    # Blocks are over.
+    check_locals("fn f() { if a { let b = 1; } for c in d { let e = 1; } █ }", "");
+    check_locals("fn f() { for a in b { let c = 1; █; let d = 1; } }", "a, c");
+    check_locals("fn f() { for a in █ {} }", "");
+    check_locals("fn f() { let a = 1; let a = 2; █ }", "a, a");
+    # Comprehensions.
+    check_locals("fn f() { [█ for a in b for c in d if e]; }", "a, c");
+    check_locals("fn f() { [1 for a in b for c in █ if e]; }", "a");
+    check_locals("fn f() { [1 for a in b if █ for c in d]; }", "a");
+    check_locals("fn f() { [1 for a in b]; █ }", "");
+    check_locals("fn f() { let x = {1: █ for a in b}; }", "a");
+    # Patterns.
+    check_locals("fn f() { match a { A.B(b, (c, _)) => { █ }\nd => {} } }", "b, c");
+    check_locals("fn f() { match a { A.B(x=b, ..) => {}\nOk(c) if █ => {} } }", "c");
+    check_locals("fn f() { match a { A.B(x=b, ..) => █, _ => {} } }", "b");
+    check_locals("fn f() { if let Ok(a) = b { █ } else {} }", "a");
+    check_locals("fn f() { if let Ok(a) = b {} else { █ } }", "");
+    check_locals("fn f() { if let Ok(a) = █ {} else {} }", "");
+    check_locals("fn f() { if c {} else if let Ok(a) = b { █ } }", "a");
+    check_locals("fn f() { while let Ok(a) = b { █ } }", "a");
+    check_locals("fn f() { while let Ok(a) = b {} █ }", "");
+    # Compile-time code.
+    check_locals("fn f<T>() { const for a in @fields(T) { █ } }", "T type, a descriptor");
+    check_locals("fn f<T>() { const match T { dict<K, V> => { █ } } }", "T type, K type, V type");
+    check_locals("fn f<T>() { const match T { U | None => { █ } } }", "T type, U type");
+    check_locals("fn f<T>() { const match T { Result<U, _> => { █ }\nlist<W> => {} } }", "T type, U type");
+    check_locals("fn f() { const match a as b(c) { █ } }", "b descriptor, c descriptor");
+    check_locals("fn f<T>() -> T { const build T for a { █ } }", "T type, a descriptor");
+}
+
+# The first of several is not the one with the cursor.
+fn test_later() {
+    check_locals("fn f() { if a {} else if b {} else if c { let d = 1; █ } }", "d");
+    check_locals("fn f() { if a {} else if b {} else if c {} else { let d = 1; █ } }", "d");
+    check_locals("fn f() { match a { A.B(c) => {}\nA.D(e) => { let g = 1; █ } } }", "e, g");
+    check_locals("fn f<T>() { const match T { list<U> => {}\nset<V> => { let a = 1; █ } } }", "T type, V type, a");
+    check_locals("fn f() { g({1: 2, a: [█ for b in c]}); }", "b");
+    check_locals("fn f() { g({1: 2, [█ for b in c]: a}); }", "b");
+    check_locals("fn f() { g({█ for a in b}); }", "a");
+    check_locals("fn f() { g({█: 1 for a in b}); }", "a");
+    check_locals("fn f() { g({1 for a in b if █ for c in d}); }", "a");
+    check_locals("fn f() { const for a in @variant_fields(b) { let c = 1; █ } }", "a descriptor, c");
+    check("fn f() { const for a in @variant_fields(b) { let c: █ = 1; } }", "type");
+}
+
+fn test_outer() {
+    let head = parser_mod.parse_module(0, "impl<T: Eq> Box<T> { }", diag_types.DiagnosticBag.new());
+    let scope = read("impl A { fn f(self) { █ } }", head.items[0]).scope;
+    if scope is None {
+        fail("a method in an `impl`");
+        return;
+    }
+    check_text(" ".join([local.name for local in scope.locals]), "T self", "the names in a method");
+    check_text(f"{scope.has_self()}", "True", "whether a method has a `Self`");
+    let plain = read("fn f() { █ }", None).scope;
+    if plain is not None {
+        check_text(f"{plain.has_self()}", "False", "whether a function has a `Self`");
+    }
+    let tree = parser_mod.parse_module(0, "fn f() { }  ", diag_types.DiagnosticBag.new());
+    check_text(f"{scopes.scope_at(tree, 11, None) is None}", "True", "a place outside of everything");
+    check_text(f"{scopes.scope_at(tree, 8, None) is None}", "True", "a place without a name");
+}
+
+# Longer than any stack is deep, unless every step takes too long for that.
+fn test_long() {
+    let is_slow = env.get("TYPHOON_GC_STRESS") is not None;
+    let count = if is_slow { 1000 } else { 100000 };
+    let chain = "".join([".a(1)" for _ in range(count)]);
+    check(f"fn f() {{ x.█{chain}; }}", "value after x");
+    let deep = read(f"fn f() {{ x{chain}.█; }}", None).scope;
+    let found = if deep is None { "nothing" } else { show_kind(deep) };
+    check_text(found, "value after a value", "the end of a long chain");
+    check_int(NameKind.values()[0].ordinal, 0, "kinds of names");
+}
+
+pub fn run() {
+    test_declared();
+    test_types();
+    test_patterns();
+    test_values();
+    test_after();
+    test_locals();
+    test_later();
+    test_outer();
+    test_long();
+}

@@ -1,0 +1,462 @@
+# The names of a program that can be written at a cursor, as far as the syntax trees tell: those
+# of variables, declarations and modules, and what is after the name of a module or a type.
+#
+# A name means what it does in `sema`: a variable hides a declaration, and that something builtin.
+
+import ast.items.EnumDecl;
+import ast.items.EnumKind;
+import ast.items.ExternDecl;
+import ast.items.ImportDecl;
+import ast.items.ImportKind;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.ParsedModule;
+import lsp.completion_items as items;
+import lsp.completion_items.Candidates;
+import lsp.completion_items.Detail;
+import lsp.completion_scope.Local;
+import lsp.completion_scope.LocalKind;
+import lsp.completion_scope.NameKind;
+import lsp.completion_scope.Scope;
+import lsp.kinds;
+import sema.builtin_members;
+import sema.query_notes;
+import sema.std_items.StdItemKind;
+import sema.std_items.StdTable;
+import stdsrc.mod as stdsrc_mod;
+
+# What is before the dot.
+pub union Left {
+    # Nothing can come after it.
+    Nothing
+    # A value, whose type only the checker knows.
+    Value
+    # A module, by its path.
+    Module(str)
+    Type(module: ParsedModule, item: Item)
+    Extern(module: ParsedModule, decl: ExternDecl)
+    # A builtin type.
+    Builtin(str)
+}
+
+pub struct Names {
+    # The modules of the program by their paths, and the one with the cursor.
+    modules: dict<str, ParsedModule>
+    own: ParsedModule
+    scope: Scope
+    # Which source of `found` the types of the variables are read from.
+    source: int
+    found: Candidates
+}
+
+fn statement_words() -> list<str> {
+    return ["let", "const", "if", "while", "for", "match", "return", "break", "continue"];
+}
+
+fn value_words() -> list<str> {
+    return ["not", "None", "True", "False", "Ok", "Err"];
+}
+
+fn pattern_words() -> list<str> {
+    return ["None", "True", "False", "Ok", "Err"];
+}
+
+# What is declared as `name` in `module`.
+fn item_in(module: ParsedModule, name: str) -> Item | None {
+    for item in module.module.items {
+        match item {
+            Item.Impl(_) => { continue; }
+            _ => {}
+        }
+        if item.name().name == name {
+            return item;
+        }
+    }
+    return None;
+}
+
+# The first names of a path, without the last one.
+fn owner_of(path: str) -> str {
+    let names = path.split(".");
+    return ".".join([names[i] for i in range(len(names) - 1)]);
+}
+
+impl Names {
+    # ---- What a name means ----
+
+    fn local(self, name: str) -> Local | None {
+        let locals = self.scope.locals;
+        let mut at = len(locals) - 1;
+        while at >= 0 {
+            if locals[at].name == name {
+                return locals[at];
+            }
+            at -= 1;
+        }
+        return None;
+    }
+
+    fn import_of(self, name: str) -> ImportDecl | None {
+        for item in self.own.module.imports {
+            if item.binding().name == name {
+                return item;
+            }
+        }
+        return None;
+    }
+
+    # What `item` of `module` is before a dot.
+    fn left_of(self, module: ParsedModule, item: Item | None) -> Left {
+        if item is None {
+            return Left.Value;
+        }
+        if module.path != self.own.path and not items.is_public(item) {
+            return Left.Nothing;
+        }
+        match item {
+            Item.Struct(_) | Item.Enum(_) => { return Left.Type(module=module, item=item); }
+            Item.Extern(decl) => { return Left.Extern(module=module, decl=decl); }
+            Item.Trait(_) => { return Left.Nothing; }
+            _ => { return Left.Value; }
+        }
+    }
+
+    # What the name of a declaration, of a module or of something builtin is before a dot.
+    fn declared(self, name: str) -> Left {
+        let item = item_in(self.own, name);
+        if item is not None {
+            return self.left_of(self.own, item);
+        }
+        let from_ = self.import_of(name);
+        if from_ is not None {
+            let path = from_.path.text();
+            match from_.kind {
+                ImportKind.Unresolved => { return Left.Nothing; }
+                ImportKind.Module => { return Left.Module(path); }
+                ImportKind.Item => { return self.member_of(owner_of(path), from_.path.last().name); }
+                ImportKind.Std => { return native(path); }
+            }
+        }
+        return if name in builtin_members.types() { Left.Builtin(name) } else { Left.Value };
+    }
+
+    # What `name` of the module `path` is before a dot.
+    fn member_of(self, path: str, name: str) -> Left {
+        let module = self.modules.get(path);
+        if module is None {
+            return if StdTable.new().lookup_key(f"{path}.{name}") is None { Left.Value } else { Left.Nothing };
+        }
+        return self.left_of(module, item_in(module, name));
+    }
+
+    # What is before the dot in front of the cursor. In a type or in a pattern there are no values.
+    pub fn left(self) -> Left {
+        let left = self.scope.left;
+        if self.scope.is_value or len(left) > 2 {
+            return Left.Value;
+        }
+        let first = left[0];
+        let known = self.local(first);
+        if known is not None {
+            if known.kind != LocalKind.Variable {
+                return Left.Nothing;
+            }
+            if self.scope.kind == NameKind.Value {
+                return Left.Value;
+            }
+        }
+        let found = if first == "Self" { self.self_type() } else { self.declared(first) };
+        if len(left) == 1 {
+            return found;
+        }
+        match found {
+            Left.Module(path) => { return self.member_of(path, left[1]); }
+            # As in `Shape.Dot.area()`.
+            _ => { return Left.Value; }
+        }
+    }
+
+    # What `Self` is.
+    fn self_type(self) -> Left {
+        let outer = self.scope.outer;
+        if outer is not None {
+            match outer {
+                Item.Impl(decl) => {
+                    let names = decl.target_name.segments;
+                    let found = self.declared(names[0].name);
+                    if len(names) == 1 {
+                        return found;
+                    }
+                    match found {
+                        Left.Module(path) => { return self.member_of(path, names[1].name); }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Left.Nothing;
+    }
+
+    # ---- What can be written ----
+
+    # Adds what comes after the dot. There is nothing to add for a value.
+    pub fn add_after(self, left: Left) {
+        let kind = self.scope.kind;
+        match left {
+            Left.Module(path) => { self.add_module(path); }
+            Left.Type(module=module, item=item) => {
+                if kind == NameKind.Value or kind == NameKind.Statement or kind == NameKind.Pattern {
+                    self.add_type(module, item, kind == NameKind.Pattern);
+                }
+            }
+            Left.Extern(module=module, decl=decl) => {
+                if kind == NameKind.Value {
+                    for function in decl.fns {
+                        let detail = Detail.Function(source=module.file, start=function.name.span[1]);
+                        self.found.add(items.DECLARED, function.name.name, kinds.ITEM_FUNCTION, detail);
+                    }
+                }
+            }
+            Left.Builtin(name) => {
+                if kind == NameKind.Value {
+                    self.add_builtin_functions(f"type {name}", False);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    # Whether `item` can be written where the cursor is.
+    fn takes(self, item: Item) -> bool {
+        let kind = self.scope.kind;
+        let is_value = kind == NameKind.Value or kind == NameKind.Statement;
+        match item {
+            Item.Struct(_) | Item.Enum(_) => { return kind != NameKind.Trait; }
+            Item.Trait(_) => { return kind == NameKind.Trait or kind == NameKind.Implemented; }
+            Item.Impl(_) => { return False; }
+            _ => { return is_value; }
+        }
+    }
+
+    fn add_module(self, path: str) {
+        let module = self.modules.get(path);
+        if module is None {
+            self.add_native(path);
+            return;
+        }
+        for item in module.module.items {
+            if self.takes(item) and (module.path == self.own.path or items.is_public(item)) {
+                self.found.add_item(item, module.file);
+            }
+        }
+    }
+
+    # What the module `path` of the standard library has, which has no source.
+    fn add_native(self, path: str) {
+        for item in StdTable.new().items {
+            if item.module == path {
+                self.add_native_item(item.name, item.kind);
+            }
+        }
+    }
+
+    fn add_native_item(self, name: str, item: StdItemKind) {
+        let kind = self.scope.kind;
+        match item {
+            StdItemKind.Fn(func) => {
+                if kind == NameKind.Value or kind == NameKind.Statement {
+                    let detail = Detail.Text(query_notes.std_signature(func, name, 0));
+                    self.found.add(items.DECLARED, name, kinds.ITEM_FUNCTION, detail);
+                }
+            }
+            StdItemKind.Type(_) => {
+                if kind != NameKind.Trait {
+                    self.found.add(items.DECLARED, name, kinds.ITEM_STRUCT, Detail.Nothing);
+                }
+            }
+        }
+    }
+
+    # The variants of a type, and the functions that need no value of it. Whatever has none is in
+    # an `impl` next to the type.
+    fn add_type(self, module: ParsedModule, item: Item, only_variants: bool) {
+        match item {
+            Item.Enum(decl) => { self.add_variants(module, decl, only_variants); }
+            _ => {}
+        }
+        if only_variants {
+            return;
+        }
+        let name = item.name().name;
+        let is_own = module.path == self.own.path;
+        for other in module.module.items {
+            match other {
+                Item.Impl(decl) => {
+                    if not decl.target_name.is_ident(name) {
+                        continue;
+                    }
+                    for method in decl.methods {
+                        if not method.is_method() and (is_own or method.is_pub) {
+                            let detail = Detail.Function(source=module.file, start=method.name.span[1]);
+                            self.found.add(items.DECLARED, method.name.name, kinds.ITEM_FUNCTION, detail);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn add_variants(self, module: ParsedModule, decl: EnumDecl, only_variants: bool) {
+        for variant in decl.variants {
+            let (at, whole) = (variant.name.span, variant.span);
+            let detail = Detail.Piece(source=module.file, start=at[1], end=whole[2]);
+            self.found.add(items.DECLARED, variant.name.name, kinds.ITEM_ENUM_MEMBER, detail);
+        }
+        if decl.kind == EnumKind.Pure and not only_variants {
+            self.add_builtin_functions("type enum", decl.backing is None);
+        }
+    }
+
+    fn add_builtin_functions(self, of: str, no_value: bool) {
+        for member in builtin_members.members_of(of) {
+            if member.name != "from_value" or not no_value {
+                self.found.add(items.DECLARED, member.name, kinds.ITEM_FUNCTION, Detail.Text(member.signature));
+            }
+        }
+    }
+
+    # Adds what can stand on its own.
+    pub fn add_all(self) {
+        let kind = self.scope.kind;
+        self.add_locals();
+        for item in self.own.module.items {
+            if self.takes(item) {
+                self.found.add_item(item, self.own.file);
+            }
+        }
+        for item in self.own.module.imports {
+            self.add_import(item);
+        }
+        self.add_builtin();
+        match kind {
+            NameKind.Statement => {
+                self.found.add_words(items.KEYWORDS, statement_words());
+                self.found.add_words(items.KEYWORDS, value_words());
+            }
+            NameKind.Value => { self.found.add_words(items.KEYWORDS, value_words()); }
+            NameKind.Pattern => { self.found.add_words(items.KEYWORDS, pattern_words()); }
+            _ => {}
+        }
+    }
+
+    fn add_locals(self) {
+        let kind = self.scope.kind;
+        let locals = self.scope.locals;
+        let mut at = len(locals) - 1;
+        while at >= 0 {
+            let local = locals[at];
+            if local.kind == LocalKind.Type {
+                if kind != NameKind.Trait and kind != NameKind.Pattern {
+                    self.found.add(items.TYPE_PARAMETERS, local.name, kinds.ITEM_TYPE_PARAMETER, Detail.Nothing);
+                }
+            } else if kind == NameKind.Value or kind == NameKind.Statement {
+                let mut detail = Detail.Nothing;
+                let ty = local.ty;
+                if ty is not None {
+                    detail = Detail.Piece(source=self.source, start=ty[0], end=ty[1]);
+                }
+                self.found.add(items.LOCALS, local.name, kinds.ITEM_VARIABLE, detail);
+            }
+            at -= 1;
+        }
+    }
+
+    # Adds the name that an `import` gives to something, also if that is nowhere: there it is.
+    fn add_import(self, from_: ImportDecl) {
+        let (name, path) = (from_.binding().name, from_.path.text());
+        let mut native_item: StdItemKind | None = None;
+        match from_.kind {
+            ImportKind.Item => {
+                let module = self.modules.get(owner_of(path));
+                if module is not None {
+                    let item = item_in(module, from_.path.last().name);
+                    if item is not None {
+                        if self.takes(item) {
+                            self.found.add_as(name, item, module.file);
+                        }
+                        return;
+                    }
+                }
+            }
+            ImportKind.Std => {
+                let item = StdTable.new().lookup_key(path);
+                if item is not None {
+                    native_item = item.kind;
+                }
+            }
+            _ => {}
+        }
+        if native_item is not None {
+            self.add_native_item(name, native_item);
+        } else {
+            self.found.add(items.DECLARED, name, kinds.ITEM_MODULE, Detail.Text(path));
+        }
+    }
+
+    fn add_builtin(self) {
+        let kind = self.scope.kind;
+        let types = builtin_members.types();
+        if kind == NameKind.Value or kind == NameKind.Statement {
+            for name in builtin_members.functions() {
+                let signature = builtin_members.signature_of(name);
+                let detail = if signature is None { Detail.Nothing } else { Detail.Text(signature) };
+                let is_type = name in types;
+                let shown = if is_type { kinds.ITEM_STRUCT } else { kinds.ITEM_FUNCTION };
+                self.found.add(items.BUILTIN, name, shown, detail);
+            }
+            self.found.add(items.BUILTIN, "Result", kinds.ITEM_STRUCT, Detail.Nothing);
+        } else if kind == NameKind.Type or kind == NameKind.Implemented {
+            for name in types {
+                self.found.add(items.BUILTIN, name, kinds.ITEM_STRUCT, Detail.Nothing);
+            }
+            if self.scope.is_in_c() {
+                for name in builtin_members.types_of_c() {
+                    self.found.add(items.BUILTIN, name, kinds.ITEM_STRUCT, Detail.Nothing);
+                }
+            }
+        }
+        if kind == NameKind.Trait or kind == NameKind.Implemented {
+            for name in stdsrc_mod.builtin_trait_names() {
+                self.found.add(items.BUILTIN, name, kinds.ITEM_INTERFACE, Detail.Nothing);
+            }
+        } else if self.scope.has_self() {
+            self.found.add(items.BUILTIN, "Self", kinds.ITEM_STRUCT, Detail.Nothing);
+        }
+    }
+}
+
+# What the name for `path` of the standard library is before a dot, which has no source.
+fn native(path: str) -> Left {
+    let is_item = StdTable.new().lookup_key(path) is not None;
+    return if is_item { Left.Nothing } else { Left.Module(path) };
+}
+
+# Adds what a file has when nobody can tell where in it the cursor is: its declarations, the names
+# of its imports, and what there is without any.
+pub fn add_without_scope(found: Candidates, own: Module) {
+    for item in own.items {
+        found.add_item(item, 0);
+    }
+    for item in own.imports {
+        found.add(items.DECLARED, item.binding().name, kinds.ITEM_MODULE, Detail.Text(item.path.text()));
+    }
+    for name in builtin_members.functions() + builtin_members.types() {
+        let is_type = name in builtin_members.types();
+        let kind = if is_type { kinds.ITEM_STRUCT } else { kinds.ITEM_FUNCTION };
+        found.add(items.BUILTIN, name, kind, Detail.Nothing);
+    }
+    found.add_words(items.KEYWORDS, statement_words());
+    found.add_words(items.KEYWORDS, value_words());
+}

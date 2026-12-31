@@ -1,0 +1,366 @@
+# Self-tests of where a cursor is, `lsp.completion_context`, and of which declaration that is
+# in, `lsp.completion_unit`.
+
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lsp.completion_context as context;
+import lsp.completion_context.Cursor;
+import lsp.completion_context.Place;
+import lsp.completion_tests_support.cursor_in;
+import lsp.completion_unit as units;
+import lsp.completion_unit.Layout;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+
+fn show(place: Place) -> str {
+    match place {
+        Place.Nowhere => { return "nowhere"; }
+        Place.Taken => { return "taken"; }
+        Place.Words(words) => { return " ".join(words); }
+        Place.Import(base) => { return "import " + ".".join(base); }
+        Place.Code => { return "code"; }
+    }
+}
+
+fn check(marked: str, expected: str) {
+    let c = cursor_in(marked);
+    let found = if c is None { "nowhere" } else { show(c.place()) };
+    check_text(found, expected, f"where {repr(marked)} is");
+}
+
+fn check_all(expected: str, sources: list<str>) {
+    for marked in sources {
+        check(marked, expected);
+    }
+}
+
+fn test_text() {
+    check_all(
+        "nowhere",
+        [
+            "fn f() { a; # █",
+            "fn f() { a; # b█",
+            "fn f() { a#█\n}",
+            "# a.█",
+            "fn f() { \"a█\"; }",
+            "fn f() { \"a.█",
+            "fn f() { b\"a█\"; }",
+            "fn f() { f\"a█{b}\"; }",
+            "fn f() { f\"{a}█b\"; }",
+            "fn f() { f\"{b:█}\"; }",
+            "fn f() { f\"{b:>█8}\"; }",
+            "fn f() { f\"{foo.█",
+            "fn f() { f\"{foo.█\"; }",
+            "fn f() { f█\"a\"; }",
+            "fn f() { █b\"a\"; }",
+            "fn f() { 1█; }",
+            "fn f() { 1.█; }",
+            "fn f() { 1.5█; }",
+            "fn f() { 0x1f█; }",
+            "fn f() { 12█34; }",
+        ],
+    );
+    check_all(
+        "code",
+        [
+            "fn f() { f\"{foo.█}\"; }",
+            "fn f() { f\"{█}\"; }",
+            "fn f() { f\"{ █ }\"; }",
+            "fn f() { f\"{a} {foo.█}\"; }",
+            "fn f() { f\"{foo.█} {a}\"; }",
+            "fn f(a: str = f\"{g(█)}\") {}",
+            "fn f() { f\"{g(f'{x.█}')}\"; }",
+            "fn f() { \"#\"; █ }",
+            "fn f() { \"a\".█; }",
+            "fn f() { 1.5.█; }",
+            "fn f() { x1█; }",
+            "fn f() { fo█o(1); }",
+            "fn f() { \"é\"; é; fo█o(1); }",
+            "fn f() { # a\n█ }",
+        ],
+    );
+}
+
+fn test_dots() {
+    check_all("taken", ["fn f() { a.█\nb(); }", "fn f() { a.█ b; }", "import a.█ b;", "fn f() { a. █ b }"]);
+    check_all(
+        "code",
+        ["fn f() { a.█\n}", "fn f() { a.█\nreturn b; }", "fn f() { a.b█\nc(); }", "fn f() { a().█; }", "fn f() { a.\n█ }"],
+    );
+    check_all("nowhere", ["fn f() { for x in 1..█ }", "import .█"]);
+}
+
+fn test_names() {
+    check_all(
+        "nowhere",
+        [
+            "fn █() {}",
+            "pub fn f█",
+            "struct █ {}",
+            "union █",
+            "enum █",
+            "trait T█ {}",
+            "fn f() { let █ = 1; }",
+            "fn f() { let mut █ = 1; }",
+            "fn f() { for █ in xs {} }",
+            "fn f() { const for █ in @fields(T) {} }",
+            "fn f() { [x for █ in xs]; }",
+            "import a.b as █;",
+            "const █",
+            "@█",
+            "@derive(█)",
+            "@derive(Eq, R█)\nstruct S {}",
+            "@link(█)",
+            "fn f() { @█ }",
+            "for █",
+            "impl A { const █ }",
+            "fn f(const █",
+            # A parameter or a field that has nothing but a name so far.
+            "fn f(█) {}",
+            "fn f(a: int, b█) {}",
+            "fn f(\n    a: int,\n    █\n) {}",
+            "fn f(a: dict<str, int>, █) {}",
+            "struct S { █ }",
+            "struct S {\n    x: int\n    █\n}",
+            "struct S {\n    x: list<int>\n    y█\n}",
+            "enum E { A, █ }",
+            "union U {\n    A(int)\n    █\n}",
+            "fn f<T: Eq>(█) {}",
+            "impl A { fn f(█) {} }",
+            "impl A { fn f(a: int, b█: int) {} }",
+            "extern c { fn f(a█: int); }",
+        ],
+    );
+    check_all(
+        "code",
+        [
+            "fn f() { if let █ = v {} }",
+            "fn f() { while let █ = v {} }",
+            "impl Shape for █ {}",
+            "impl<T: Show> Shape for █ {}",
+            "impl █",
+            "fn f(a: █) {}",
+            "fn f(a: dict<str, █>) {}",
+            "fn f(a: int = █) {}",
+            "fn f() { link(a█); }",
+            "fn f(\n    a: list<int>\n    █\n) {}",
+            "fn f<T: █>(a: T) {}",
+            "fn f() -> █ {}",
+            "struct S { x: █ }",
+            "struct S {\n    x: int |\n    █\n}",
+            "union U { A(█) }",
+            "fn f() { const build █ }",
+        ],
+    );
+}
+
+fn test_words() {
+    let items = " ".join(context.item_words());
+    let operators = "and or in not is else for if";
+    check_all(items, ["█", "f█", "fn f() {}\n█", "import a.b;\n\n█\nfn f() {}", "const X: int = 1;\nst█", "import a\n█", "import a.b; █", "fn f() {} st█"]);
+    check_all("code", ["fn f() {\n    █\n}", "fn f() {}\n  }\n  f(█", "impl A { fn f(a: █) {} }"]);
+    check_all(
+        "fn pub",
+        [
+            "impl A {\n    █\n}",
+            "impl A {\n    fn f() {}\n    █\n}",
+            "impl A { p█ fn f() {} }",
+            "trait A {\n    fn f(self);\n    f█ g(self);\n}",
+            "extern c { █ }",
+        ],
+    );
+    check_all("if for match build", ["fn f() { const █ }", "fn f() {\n    const i█", "impl A { fn f() { const █ } }"]);
+    check_all(
+        operators,
+        [
+            "fn f() { if a █ }",
+            "fn f() { if 1 a█ }",
+            "fn f() { if \"a\" █ }",
+            "fn f() { if a() o█ }",
+            "fn f() { if a[1] █ }",
+            "fn f() { if a {} █ }",
+            "fn f() { a? █ }",
+            "fn f() { f\"{a █}\"; }",
+            "fn f() { for x █ }",
+            "fn f() { build █ }",
+            "fn f() { const a █ }",
+        ],
+    );
+    check_all("code", ["fn f() { a\n█ }", "fn f() { a + █ }", "fn f() { a and █ }", "fn f() { return █ }"]);
+}
+
+fn test_imports() {
+    check("import █", "import ");
+    check("import a█;", "import ");
+    check("import a.█;", "import a");
+    check("import a.b.c█;", "import a.b");
+    check("import a.b█.c;", "import a");
+    check("import std.█", "import std");
+    check("import a.\n    █;", "import a");
+    check("fn f() {}\nimport a.█", "import a");
+    check_all("nowhere", ["import a █;", "import a.b █;", "import a.b a█"]);
+    # The `;` is missing, and there is another statement.
+    check("import a.b\nc.█", "code");
+}
+
+fn layout(text: str) -> Layout {
+    return units.layout_of(text.encode(), lexer.tokenize(0, text, diag_types.DiagnosticBag.new()));
+}
+
+# Each declaration: what it is, how deep it is, its first words and its last one.
+fn units_in(text: str) -> str {
+    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+    let found = layout(text);
+    let parts: list<str> = [];
+    for unit in found.units {
+        let mut depth = 0;
+        let mut outer = unit.outer;
+        while outer >= 0 {
+            depth += 1;
+            outer = found.units[outer].outer;
+        }
+        let whole = text[tokens[unit.first].span[1]:tokens[unit.end - 1].span[2]];
+        parts.append(f"{unit.kind.name} {depth} {whole}".replace("\n", "/"));
+    }
+    return "\n".join(parts);
+}
+
+fn check_units(label: str, text: str, expected: list<str>) {
+    check_text(units_in(text), "\n".join(expected), label);
+}
+
+fn test_units() {
+    check_units(
+        "declarations",
+        "import a.b;\n@derive(Eq)\nstruct S {\n    x: int\n}\n\npub const N: int = 1;\npub fn f() {\n    1;\n}\n# a\n",
+        [
+            "Import 0 import a.b;",
+            "Type 0 @derive(Eq)",
+            "Type 0 struct S {/    x: int/}",
+            "Const 0 pub const N: int = 1;",
+            "Function 0 pub fn f() {/    1;/}",
+        ],
+    );
+    check_units(
+        "methods",
+        "impl A {\n    fn f() {\n        1;\n    }\n    pub fn g() { 2; }\n}\ntrait T {\n    fn h(self);\n    fn i(self) {}\n}",
+        [
+            "Block 0 impl A {/    fn f() {/        1;/    }/    pub fn g() { 2; }/}",
+            "Function 1 fn f() {/        1;/    }",
+            "Function 1 pub fn g() { 2; }",
+            "Block 0 trait T {/    fn h(self);/    fn i(self) {}/}",
+            "Function 1 fn h(self);",
+            "Function 1 fn i(self) {}",
+        ],
+    );
+    check_units(
+        "missing brackets",
+        "fn f(\n    a: int,\n) {\n    if a {\n    g(\nfn g() {\n    1;\nimpl A {\n    fn h() {\n        [\n    fn i() {}\n}\nfn j() {}",
+        [
+            "Function 0 fn f(/    a: int,/) {/    if a {/    g(",
+            "Function 0 fn g() {/    1;",
+            "Block 0 impl A {/    fn h() {/        [/    fn i() {}/}",
+            "Function 1 fn h() {/        [",
+            "Function 1 fn i() {}",
+            "Function 0 fn j() {}",
+        ],
+    );
+    check_units(
+        "words that begin a declaration elsewhere",
+        "fn f() {\n    const if a {}\n    const for f in x {}\n    const match T {\n    struct => {}\n    enum | None => {}\n    }\n    @field(x, f);\n    @(x);\n    const build T {}\n}",
+        ["Function 0 fn f() {/    const if a {}/    const for f in x {}/    const match T {/    struct => {}/    enum | None => {}/    }/    @field(x, f);/    @(x);/    const build T {}/}"],
+    );
+    check_units(
+        "a bracket that closes too much",
+        "fn f() {\n    a; }\n    b\n}\nfn g() {\n    c; } d;\nfn h() { 1; } 2;",
+        ["Function 0 fn f() {/    a; }/    b/}", "Function 0 fn g() {/    c; } d;", "Function 0 fn h() { 1; }"],
+    );
+    check_units(
+        "imports without a semicolon",
+        "import a.\n    b\nimport c\nfn f() {}",
+        ["Import 0 import a./    b", "Import 0 import c", "Function 0 fn f() {}"],
+    );
+}
+
+# The names of the units of `text` that lack a bracket, if one after the other is looked at, and
+# if all of them are at once.
+fn lacking_in(text: str) -> str {
+    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+    let found = layout(text);
+    let all = units.closing_of(tokens, found).lacking;
+    let (mut each, mut once) = ("", "");
+    for i in range(len(all)) {
+        let unit = found.units[i];
+        let name = units.name_at(tokens, unit.word + 1);
+        let shown = if name is None { "?" } else { name };
+        if units.brackets_in(tokens, unit.first, unit.end).len() > 0 { each += shown; }
+        if all[i] { once += shown; }
+    }
+    return if each == once { each } else { f"{each}, but {once}" };
+}
+
+fn test_lacking() {
+    check_text(lacking_in("fn a() {}\nfn b() {\nfn c(\nfn d() { x[1); }\nfn e() { ( }\nfn f() {}"), "bc", "one after the other");
+    check_text(lacking_in("impl A {\n    fn b(self) { x; }\n    fn c(self) {\n    fn d(self) {}\n}"), "Ac", "methods");
+    check_text(lacking_in("impl A {\n    fn b(self) { x; }\n    fn c(self) {\n    }\n    fn d(self"), "Ad", "the last one");
+    # Each one is in the one before.
+    check_text(lacking_in("fn a() {\nx; }\n fn b() {\nx; }\n  fn c() {\nx; }\n"), "", "none");
+    check_text(lacking_in("fn a() {\nx; }\n fn b() {\nx; }\n  fn c() {\nx;\n"), "abc", "the innermost one");
+    check_text(lacking_in("fn a() {\nx;\n fn b() {\nx; }\n  fn c() {\nx; }\n"), "a", "the outermost one");
+    check_text(lacking_in("fn a() {\nx; }\n fn b() {\nx;\n  fn c() {\nx; } }\n"), "", "one that is closed later");
+    check_text(lacking_in("(\nfn a() {}\n[\nfn b() {}\nfn c(\n"), "c", "brackets in front of it");
+    # A bracket too much closes nothing, and nothing in front of the declaration either.
+    check_text(lacking_in("(\nfn a() { ) }\n fn b() {\nx; } }\n  fn c() {\nx; ] }"), "", "too many");
+    # One that is closed since another one is around it lacks its own, whatever comes then.
+    check_text(lacking_in("fn a() {\n fn b(\nx }\n"), "b", "closed by the one around");
+    check_text(lacking_in("fn a() {\n fn b(\nx } )\n"), ", but b", "and by one too much");
+}
+
+# The brackets of `text` that one of the same kind closes, with a `~` for each other word.
+fn closed_in(text: str) -> str {
+    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+    let closed = units.closing_of(tokens, layout(text)).closed;
+    let raw = text.encode();
+    let mut out = "";
+    for i in range(len(tokens) - 1) {
+        let shown = if closed[i] { raw[tokens[i].span[1]:tokens[i].span[2]].decode_lossy() } else { "~" };
+        out += shown;
+    }
+    return out;
+}
+
+fn test_closed() {
+    check_text(closed_in("( [ { x } ] )"), "([{~~~~", "all of them");
+    check_text(closed_in("( [ x ) ( { }"), "(~~~~{~", "one that is closed by another kind");
+    check_text(closed_in("{ ( } ) ["), "{~~~~", "one that is never closed");
+    check_text(closed_in("fn a(b: c) {\nfn d(e {}\n"), "~~(~~~~~~~~~{~", "in declarations");
+}
+
+fn test_brackets() {
+    let text = "( [ { ) ] ( } { ] (";
+    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+    let mut counts = "";
+    for end in range(len(tokens)) {
+        let open = units.brackets_in(tokens, 0, end);
+        counts += f"{open.shapes} ";
+        check_int(open.len(), open.counts[1] + open.counts[2] + open.counts[3], "brackets of each shape");
+    }
+    check_text(
+        counts,
+        "[] [1] [1, 2] [1, 2, 3] [] [] [1] [1] [1, 3] [1, 3] [1, 3, 1] ",
+        "the brackets that are open",
+    );
+}
+
+pub fn run() {
+    test_text();
+    test_dots();
+    test_names();
+    test_words();
+    test_imports();
+    test_units();
+    test_lacking();
+    test_closed();
+    test_brackets();
+}

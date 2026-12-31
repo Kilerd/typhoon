@@ -83,6 +83,14 @@ impl Root {
         );
     }
 
+    # Another one with the same files, and with the same place for its imports, for somebody who may
+    # not change what this one knows.
+    pub fn stand_in(self) -> Self {
+        let other = Root.new(self.kind, self.logical, self.boundary, self.own);
+        other.import_dir = self.import_dir;
+        return other;
+    }
+
     pub fn mark(self, now: int) {
         if not self.dirty {
             self.dirty = True;

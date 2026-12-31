@@ -1,0 +1,462 @@
+# Where a cursor is in a source file, as far as the words around it can tell.
+#
+# The word that the cursor is in is replaced by another name first, one that nobody uses. So
+# the lexer says whether something can be written there at all: in a string, in a comment, and
+# in an interpolation that nobody has closed there is no such name afterwards.
+
+import diag.types as diag_types;
+import lexer.cursor;
+import lexer.mod as lexer;
+import lexer.token.RawFStringPart;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import lsp.completion_unit as units;
+import lsp.completion_unit.Brackets;
+import lsp.completion_unit.Layout;
+import lsp.completion_unit.Unit;
+import lsp.completion_unit.UnitKind;
+
+pub union Place {
+    # Nothing that anybody could know can be written here, or somebody makes up a name.
+    Nowhere
+    # Right after a dot that belongs to the next word, as long as there is nothing between them.
+    Taken
+    # Only words of the language, these.
+    Words(list<str>)
+    # In the path of an `import`, after these names.
+    Import(list<str>)
+    # Whatever the syntax says.
+    Code
+}
+
+pub struct Cursor {
+    # The word in the source that is replaced: where it begins, where the cursor is, and where
+    # it is over. It may be empty.
+    start: int
+    at: int
+    end: int
+    # The source with `name` instead of the word, and its tokens.
+    raw: bytes
+    name: str
+    tokens: list<Token>
+    layout: Layout
+    # The number of the token that is the name, or that is the f-string with it.
+    token: int
+    # The tokens around the name, which are those of the interpolation if it is in one, and
+    # which of them it is.
+    near: list<Token>
+    index: int
+}
+
+const DOUBLE_QUOTE: int = 0x22;
+const SINGLE_QUOTE: int = 0x27;
+const SMALL_B: int = 0x62;
+const SMALL_F: int = 0x66;
+
+pub fn item_words() -> list<str> {
+    return ["fn", "struct", "union", "enum", "impl", "trait", "const", "pub", "extern", "import"];
+}
+
+# What a function in an `impl`, a `trait` or an `extern` begins with.
+fn method_words() -> list<str> {
+    return ["fn", "pub"];
+}
+
+# What can follow a value, a type or a pattern.
+fn operator_words() -> list<str> {
+    return ["and", "or", "in", "not", "is", "else", "for", "if"];
+}
+
+fn const_words() -> list<str> {
+    return ["if", "for", "match", "build"];
+}
+
+# Where the word begins and ends that the byte `at` of `raw` is in, or next to.
+pub fn word_at(raw: bytes, at: int) -> tuple<int, int> {
+    let (mut start, mut end) = (at, at);
+    while start > 0 and cursor.is_ident_continue(raw[start - 1]) {
+        start -= 1;
+    }
+    while end < len(raw) and cursor.is_ident_continue(raw[end]) {
+        end += 1;
+    }
+    return (start, end);
+}
+
+# Whether nobody can continue the word from `start` to `end`: it is a number, or what makes a
+# string another kind of string.
+fn is_part_of_literal(raw: bytes, start: int, end: int) -> bool {
+    if start == end {
+        return False;
+    }
+    if cursor.is_ascii_digit(raw[start]) {
+        return True;
+    }
+    let is_before_string = end < len(raw) and (raw[end] == DOUBLE_QUOTE or raw[end] == SINGLE_QUOTE);
+    return is_before_string and end == start + 1 and (raw[start] == SMALL_F or raw[start] == SMALL_B);
+}
+
+# The tokens among which one begins at the byte `start`, and which one it is: `tokens`, or those
+# of an interpolation in one of them. `None` if there is no such token.
+fn tokens_around(tokens: list<Token>, start: int) -> tuple<list<Token>, int> | None {
+    for i in range(len(tokens)) {
+        let span = tokens[i].span;
+        if span[1] == start and span[1] < span[2] {
+            return (tokens, i);
+        }
+        if span[1] > start {
+            break;
+        }
+        if start >= span[2] {
+            continue;
+        }
+        match tokens[i].kind {
+            TokenKind.FString(parts) => {
+                for part in parts {
+                    match part {
+                        RawFStringPart.Expr(text=text, span=hole, ..) => {
+                            if hole[1] <= start and start < hole[2] {
+                                let bag = diag_types.DiagnosticBag.new();
+                                return tokens_around(lexer.tokenize_fragment(hole[0], text, hole[1], bag), start);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        break;
+    }
+    return None;
+}
+
+fn is_less(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Lt => { return True; }
+        _ => { return False; }
+    }
+}
+
+impl Cursor {
+    # The cursor at the byte `at` of `text`, with `name` for the word there. `None` if that is in
+    # a string or a comment.
+    pub fn new(text: str, at: int, name: str) -> Self | None {
+        let raw = text.encode();
+        let (start, end) = word_at(raw, at);
+        if is_part_of_literal(raw, start, end) {
+            return None;
+        }
+        let other = raw[:start];
+        other.extend(name);
+        other.extend(raw[end:]);
+        let tokens = lexer.tokenize(0, other.decode_lossy(), diag_types.DiagnosticBag.new());
+        let around = tokens_around(tokens, start);
+        if around is None {
+            return None;
+        }
+        let (near, index) = around;
+        let mut token = 0;
+        while tokens[token].span[2] <= start {
+            token += 1;
+        }
+        return Cursor(
+            start=start,
+            at=at,
+            end=end,
+            raw=other,
+            name=name,
+            tokens=tokens,
+            layout=units.layout_of(other, tokens),
+            token=token,
+            near=near,
+            index=index,
+        );
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.start == self.end;
+    }
+
+    # What the token is that is `by` before the name, or the end of the file for none.
+    pub fn before(self, by: int) -> TokenKind {
+        return if self.index < by { TokenKind.Eof } else { self.near[self.index - by].kind };
+    }
+
+    # Whether the name is in an interpolation.
+    pub fn is_in_string(self) -> bool {
+        return self.tokens[self.token].span[1] != self.start;
+    }
+
+    pub fn is_after_dot(self) -> bool {
+        match self.before(1) {
+            TokenKind.Dot => { return True; }
+            _ => { return False; }
+        }
+    }
+
+    # The innermost declaration that the name is in.
+    pub fn unit(self) -> Unit | None {
+        let owner = self.layout.owners[self.token];
+        return if owner < 0 { None } else { self.layout.units[owner] };
+    }
+
+    # The brackets of `unit` that are open at the name.
+    pub fn brackets(self, unit: Unit) -> Brackets {
+        return units.brackets_in(self.tokens, unit.first, self.token);
+    }
+
+    # Whether the name is in the body of a function.
+    fn is_in_body(self) -> bool {
+        let unit = self.unit();
+        if unit is None {
+            return False;
+        }
+        let braces = self.brackets(unit).counts[3];
+        match unit.kind {
+            UnitKind.Function => { return braces > 0; }
+            UnitKind.Block => { return braces > 1; }
+            _ => { return False; }
+        }
+    }
+
+    # Whether the name follows a `for` that belongs to an `impl`.
+    fn is_after_impl_for(self) -> bool {
+        let mut at = self.index - 2;
+        while at >= 0 {
+            match self.near[at].kind {
+                TokenKind.Impl => { return True; }
+                TokenKind.LBrace | TokenKind.RBrace | TokenKind.Semi => { return False; }
+                _ => {}
+            }
+            at -= 1;
+        }
+        return False;
+    }
+
+    # Whether the name is in the list of an `@derive` or of a `@link`.
+    fn is_in_attribute(self) -> bool {
+        let mut by = 1;
+        while True {
+            match self.before(by) {
+                TokenKind.Ident(_) | TokenKind.Comma | TokenKind.Str(_) => {}
+                TokenKind.LParen => { break; }
+                _ => { return False; }
+            }
+            by += 1;
+        }
+        match self.before(by + 2) {
+            TokenKind.At => {}
+            _ => { return False; }
+        }
+        match self.before(by + 1) {
+            TokenKind.Ident(name) => { return name == "derive" or name == "link"; }
+            _ => { return False; }
+        }
+    }
+
+    # The names of the `import` whose path so far is all that is right before the token `end`, or
+    # `None` if there is no `import`.
+    fn import_before(self, end: int) -> list<str> | None {
+        let backwards: list<str> = [];
+        let mut at = end - 1;
+        while at >= 0 {
+            match self.near[at].kind {
+                TokenKind.Import => {
+                    let last = len(backwards) - 1;
+                    return [backwards[last - i] for i in range(len(backwards))];
+                }
+                TokenKind.Ident(name) => { backwards.append(name); }
+                _ => { return None; }
+            }
+            at -= 1;
+            if at >= 0 {
+                match self.near[at].kind {
+                    TokenKind.Dot => { at -= 1; }
+                    TokenKind.Import => {}
+                    _ => { return None; }
+                }
+            }
+        }
+        return None;
+    }
+
+    # Whether a parameter or a member of a type gets its name here. As long as there is nothing
+    # after the name, that is no syntax that anybody could parse.
+    fn is_new_member(self) -> bool {
+        let unit = self.unit();
+        if unit is None {
+            return False;
+        }
+        if self.is_in_string() {
+            return False;
+        }
+        let open = self.brackets(unit);
+        let depth = open.len();
+        if depth == 0 {
+            return False;
+        }
+        let last = open.at[depth - 1];
+        let is_type = depth == 1 and unit.kind == UnitKind.Type and open.shapes[0] == 3;
+        if not is_type and (open.shapes[depth - 1] != 1 or not self.has_parameters(last)) {
+            return False;
+        }
+        match self.before(1) {
+            TokenKind.LParen | TokenKind.LBrace => { return True; }
+            TokenKind.Comma => { return not self.is_type_argument(last); }
+            TokenKind.Gt | TokenKind.GtGt => { return is_type and self.near[self.index].line_start; }
+            other => {
+                let is_over = cursor.ends_an_operand(other);
+                return is_type and is_over and self.near[self.index].line_start;
+            }
+        }
+    }
+
+    # Whether the `(` at `at` is that of the declaration of a function.
+    fn has_parameters(self, at: int) -> bool {
+        let mut end = at - 1;
+        match self.tokens[end].kind {
+            TokenKind.Gt | TokenKind.GtGt => {
+                while end > 0 and not is_less(self.tokens[end].kind) {
+                    end -= 1;
+                }
+                end -= 1;
+            }
+            _ => {}
+        }
+        if end < 1 {
+            return False;
+        }
+        match self.tokens[end - 1].kind {
+            TokenKind.Fn => { return True; }
+            _ => { return False; }
+        }
+    }
+
+    # Whether a function of an `impl`, a `trait` or an `extern` can begin here.
+    fn is_method_place(self) -> bool {
+        let unit = self.unit();
+        if unit is None {
+            return False;
+        }
+        if unit.kind != UnitKind.Block or self.is_in_string() or self.brackets(unit).len() != 1 {
+            return False;
+        }
+        match self.before(1) {
+            TokenKind.LBrace => { return True; }
+            _ => { return self.begins_item(); }
+        }
+    }
+
+    # Whether there is a `<` that is still open after the token `first`.
+    fn is_type_argument(self, first: int) -> bool {
+        let mut closed = 0;
+        let mut at = self.index - 1;
+        while at > first and closed >= 0 {
+            match self.near[at].kind {
+                TokenKind.Gt => { closed += 1; }
+                TokenKind.GtGt => { closed += 2; }
+                TokenKind.Lt => { closed -= 1; }
+                _ => {}
+            }
+            at -= 1;
+        }
+        return closed < 0;
+    }
+
+    # Whether something else is over right before the name.
+    fn begins_item(self) -> bool {
+        match self.before(1) {
+            TokenKind.Semi | TokenKind.RBrace | TokenKind.Eof => { return not self.is_in_string(); }
+            _ => { return False; }
+        }
+    }
+
+    fn after_dot(self) -> Place {
+        if self.is_empty() and self.index + 1 < len(self.near) {
+            match self.near[self.index + 1].kind {
+                TokenKind.Ident(_) => { return Place.Taken; }
+                _ => {}
+            }
+        }
+        match self.before(2) {
+            # An `int` has nothing.
+            TokenKind.Int(_) => { return Place.Nowhere; }
+            _ => {}
+        }
+        let base = self.import_before(self.index - 1);
+        if base is None {
+            return Place.Code;
+        }
+        return if len(base) == 0 { Place.Nowhere } else { Place.Import(base) };
+    }
+
+    # What the word before says, or `None` if that is up to the rest.
+    fn after_word(self) -> Place | None {
+        match self.before(1) {
+            TokenKind.Dot => { return self.after_dot(); }
+            TokenKind.DotDot | TokenKind.At => { return Place.Nowhere; }
+            TokenKind.Fn
+            | TokenKind.Struct
+            | TokenKind.Union
+            | TokenKind.Enum
+            | TokenKind.Trait
+            | TokenKind.Mut
+            | TokenKind.As => {
+                return Place.Nowhere;
+            }
+            TokenKind.Let => {
+                match self.before(2) {
+                    TokenKind.If | TokenKind.While => { return None; }
+                    _ => { return Place.Nowhere; }
+                }
+            }
+            TokenKind.For => { return if self.is_after_impl_for() { None } else { Place.Nowhere }; }
+            TokenKind.Const => {
+                return if self.is_in_body() { Place.Words(const_words()) } else { Place.Nowhere };
+            }
+            TokenKind.Import => { return Place.Import([]); }
+            _ => { return None; }
+        }
+    }
+
+    pub fn place(self) -> Place {
+        let said = self.after_word();
+        if said is not None {
+            return said;
+        }
+        if self.is_in_attribute() or self.is_new_member() {
+            return Place.Nowhere;
+        }
+        # The first token of an interpolation is not at the start of a line.
+        let is_first = self.near[self.index].line_start and not self.is_in_string();
+        if self.is_method_place() {
+            return Place.Words(method_words());
+        }
+        if self.unit() is None and (is_first or self.begins_item()) {
+            return Place.Words(item_words());
+        }
+        if is_first {
+            return Place.Code;
+        }
+        if self.index == 0 or not cursor.ends_an_operand(self.before(1)) {
+            return Place.Code;
+        }
+        if self.import_before(self.index) is not None {
+            return Place.Nowhere;
+        }
+        # `const build` is followed by a type.
+        match self.before(1) {
+            TokenKind.Ident(name) => {
+                if name == "build" {
+                    match self.before(2) {
+                        TokenKind.Const => { return Place.Code; }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return Place.Words(operator_words());
+    }
+}

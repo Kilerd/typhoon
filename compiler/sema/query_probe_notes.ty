@@ -1,0 +1,229 @@
+# What the checker tells a `Probe`: the type of the value before the name that is asked about,
+# with all that it has. Without an index that has one, this does nothing.
+#
+# Whether anybody asks makes no difference to the checker, so only what reads is called here:
+# - `types.get`, `class_info`, `enum_info` and `query_types.short_name`;
+# - `generics.origins`, `generics.classes` and `generics.enums`;
+# - `traits.opaque`, `methods`, `sigs` and `modules.members`;
+# - `mod_visibility.is_visible` and `hidden_struct`;
+# - the table of `sema.builtin_members`, and that of the functions of `std`, whose types are
+#   made in an arena of their own.
+# In particular nothing that makes an instance, that reports anything, or that checks.
+#
+# The methods of operators are left out. Hardly anybody writes them, and whether an instance of
+# a generic type has one is only known once its fields have been checked for that.
+
+import ast.items.EnumKind;
+import ast.types.Ident;
+import sema.builtin_members;
+import sema.hir_std;
+import sema.mod_visibility;
+import sema.query.Recording;
+import sema.query_notes;
+import sema.query_probe;
+import sema.query_probe.Member;
+import sema.query_probe.Probe;
+import sema.query_probe.ProbeKind;
+import sema.query_types;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.symbols.MethodDecl;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+
+pub trait QueryProbe {
+    fn probe_value(self, name: Ident, ty: int);
+}
+
+impl QueryProbe for Checker {
+    # `name` stands after the `.` of a value of the type `ty`, which was just checked.
+    fn probe_value(self, name: Ident, ty: int) {
+        let index = self.index;
+        if index is None {
+            return;
+        }
+        let probe = index.probe;
+        if probe is None {
+            return;
+        }
+        if name.span != probe.at or ty == types_defs.TYPE_ERROR or not counts(self, index.recording) {
+            return;
+        }
+        if not probe.begins(ty) {
+            return;
+        }
+        let found = Listing(c=self, probe=probe, items=[], numbers={});
+        found.add_type(ty);
+        let kinds = {name: found.items[found.numbers[name]].kind for name in found.numbers};
+        if probe.add_type(kinds) {
+            probe.best = found.best();
+        }
+    }
+}
+
+# Whether what is being checked is the code as it is written: the body of a function or a
+# constant, or a generic item where it is defined. There it is told what the parameters are
+# known to have. The pass that only looks for dropped values records nothing, but it is the
+# only one for an item whose parameters are not known to have anything.
+fn counts(c: Checker, recording: Recording) -> bool {
+    match recording {
+        Recording.Definition => { return True; }
+        Recording.Instance(_) => { return False; }
+        Recording.Off => { return c.generics.must_use.in_pass; }
+    }
+}
+
+struct Item {
+    name: str
+    kind: ProbeKind
+    # As in `Member`.
+    at: tuple<int, int, int> | None
+    detail: str | None
+    # The type that is to be the detail, or -1.
+    ty: int
+}
+
+# What one type has, as far as it can be used at the name that is asked about.
+struct Listing {
+    c: Checker
+    probe: Probe
+    items: list<Item>
+    # Which of them each name is.
+    numbers: dict<str, int>
+}
+
+impl Listing {
+    # The first of a repeated name counts, as fields come before methods.
+    fn add(self, item: Item) {
+        # One more than there is room for is enough to see that.
+        if item.name in self.numbers or len(self.items) > self.probe.room {
+            return;
+        }
+        if self.probe.takes(item.kind) {
+            self.numbers[item.name] = len(self.items);
+            self.items.append(item);
+        }
+    }
+
+    fn add_type(self, ty: int) {
+        let c = self.c;
+        match c.types.get(ty) {
+            TypeKind.Struct(id) => {
+                self.add_fields(id);
+                self.add_methods(Nominal.Struct(id));
+            }
+            TypeKind.Enum(id) => {
+                self.add_properties(id);
+                self.add_methods(Nominal.Enum(id));
+            }
+            TypeKind.Opaque(kind) => {
+                for func in hir_std.methods_of(kind.qualified_name()) {
+                    let name = func.bare_name();
+                    self.add_built_in(name, query_notes.std_signature(func, name, 1));
+                }
+            }
+            TypeKind.Optional(_) => {}
+            _ => {
+                for member in builtin_members.members_of(query_notes.kind_name(c.types, ty)) {
+                    self.add_built_in(member.name, member.signature);
+                }
+            }
+        }
+    }
+
+    # A parameter of a generic item that is only known by its bounds has no fields.
+    fn add_fields(self, id: int) {
+        if mod_visibility.hidden_struct(self.c, id, self.probe.at) is None {
+            for field in self.c.types.class_info(id).fields {
+                self.add(Item(name=field.name, kind=ProbeKind.Field, at=None, detail=None, ty=field.ty));
+            }
+        }
+    }
+
+    # What the members of an `enum` without data have.
+    fn add_properties(self, id: int) {
+        let info = self.c.types.enum_info(id);
+        if info.kind != EnumKind.Pure {
+            return;
+        }
+        let backing = info.backing_type();
+        for member in builtin_members.members_of("enum") {
+            let detail = member.signature[member.name.byte_len() + 2:];
+            let mut ty = -1;
+            if member.name == "value" {
+                if backing is None {
+                    continue;
+                }
+                ty = backing;
+            }
+            self.add(Item(name=member.name, kind=ProbeKind.Property, at=None, detail=detail, ty=ty));
+        }
+    }
+
+    # The methods of `nominal` that take a `self`. An instance of a generic type gets a method
+    # only when it is called, so they are those of the declaration.
+    fn add_methods(self, nominal: Nominal) {
+        let c = self.c;
+        if nominal in c.generics.origins {
+            for method in declared_methods(c, c.generics.origins[nominal].template) {
+                if method.decl.is_method() {
+                    self.add_method(method.decl.name.name, method.decl.name.span);
+                }
+            }
+            return;
+        }
+        for name in self.probe.methods_of(c.methods.order, nominal.key()) {
+            let func = c.methods.get(nominal, name);
+            if func is not None {
+                if c.sigs[func].has_receiver {
+                    self.add_method(name, c.sigs[func].name_span);
+                }
+            }
+        }
+    }
+
+    # The method `name`, which is declared at `at`, unless it is an operator or not visible.
+    fn add_method(self, name: str, at: tuple<int, int, int>) {
+        if name.startswith("__") {
+            if BuiltinTrait.from_method(name) is not None {
+                return;
+            }
+        }
+        let member = self.c.modules.members.get(at);
+        if member is not None {
+            if not mod_visibility.is_visible(self.c, member, self.probe.at) {
+                return;
+            }
+        }
+        self.add(Item(name=name, kind=ProbeKind.Method, at=at, detail=None, ty=-1));
+    }
+
+    fn add_built_in(self, name: str, signature: str) {
+        self.add(Item(name=name, kind=ProbeKind.Method, at=None, detail=signature, ty=-1));
+    }
+
+    # Those to be shown, with all that depends on the types of the checker written out: it may
+    # soon take them back.
+    fn best(self) -> list<Member> {
+        let names = sorted(self.numbers.keys());
+        let best: list<Member> = [];
+        for i in query_probe.choose(names, self.probe.prefix) {
+            let item = self.items[self.numbers[names[i]]];
+            let mut detail = item.detail;
+            if item.ty >= 0 {
+                detail = query_types.short_name(self.c.types, item.ty);
+            }
+            best.append(Member(name=item.name, kind=item.kind, at=item.at, detail=detail));
+        }
+        return best;
+    }
+}
+
+# The methods and functions of the generic type `key`.
+fn declared_methods(c: Checker, key: str) -> list<MethodDecl> {
+    if key in c.generics.classes {
+        return c.generics.classes[key].methods;
+    }
+    return if key in c.generics.enums { c.generics.enums[key].methods } else { [] };
+}

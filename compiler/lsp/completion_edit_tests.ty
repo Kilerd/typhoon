@@ -1,0 +1,328 @@
+# Self-tests of what becomes of a source when somebody takes what `lsp.completion` offers, and of
+# when the checker has nothing to say.
+
+import std.env;
+
+import diag.types as diag_types;
+import lexer.token.lookup_keyword;
+import lsp.completion_context.Cursor;
+import lsp.completion_mend as mending;
+import lsp.completion_mend.Mended;
+import lsp.completion_tests_support.NAME;
+import lsp.completion_tests_support.split;
+import lsp.tests_completion.Told;
+import lsp.tests_completion.alone;
+import lsp.tests_completion.told_in;
+import lsp.tests_play.Play;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import parser.mod as parser_mod;
+
+const DOT: int = 0x2E;
+const NEW_LINE: int = 0x0A;
+
+fn errors(text: str) -> int {
+    let bag = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_module(0, text, bag);
+    return len([diag for diag in bag.items if diag.is_error()]);
+}
+
+# A program with one of most things, without a syntax error.
+fn sample() -> str {
+    return "\n".join([
+            "import std.fs;",
+            "const LIMIT: int = 3;",
+            "struct Point {",
+            "    x: int = 1",
+            "    label: str = \"\"",
+            "}",
+            "trait Named { fn name(self) -> str; }",
+            "impl Point {",
+            "    fn new(x: int) -> Self { return Self(x=x); }",
+            "    fn area(self, by: int) -> int { return self.x * by + LIMIT; }",
+            "}",
+            "impl Named for Point { fn name(self) -> str { return self.label; } }",
+            "union Shape {",
+            "    Dot",
+            "    Line(from_: Point, to: Point)",
+            "}",
+            "fn show<T: Named>(value: T) -> str { return value.name(); }",
+            "fn main() {",
+            "    let mut p = Point.new(1);",
+            "    p.x = 2; p.x += LIMIT;",
+            "    let shapes = [Shape.Line(from_=p, to=Point(x=i)) for i in range(3) if i != LIMIT];",
+            "    for shape in shapes {",
+            "        match shape {",
+            "            Shape.Dot => { print(\"dot\"); }",
+            "            Shape.Line(from_=a, to=b) => { print(f\"{a.area(b.x)} {show(b)}\"); }",
+            "        }",
+            "    }",
+            "    while not (p.x > 3 and fs.exists(\"a\")) { p.x += 1; }",
+            "}",
+            "",
+        ]);
+}
+
+fn is_name_byte(b: int) -> bool {
+    return b == 0x5F or 0x30 <= b and b <= 0x39 or 0x41 <= b and b <= 0x5A or 0x61 <= b and b <= 0x7A;
+}
+
+# Where each name of `raw` begins and ends.
+fn names_in(raw: bytes) -> list<tuple<int, int>> {
+    let out: list<tuple<int, int>> = [];
+    let mut start = -1;
+    for at in range(len(raw) + 1) {
+        let is_inside = if at < len(raw) { is_name_byte(raw[at]) } else { False };
+        if is_inside and start < 0 {
+            start = at;
+        } else if not is_inside and start >= 0 {
+            out.append((start, at));
+            start = -1;
+        }
+    }
+    return out;
+}
+
+# Where the word of `raw` begins and ends that the byte `at` is in, or next to.
+fn ends_of_word(raw: bytes, at: int) -> tuple<int, int> {
+    let (mut start, mut end) = (at, at);
+    while start > 0 and is_name_byte(raw[start - 1]) {
+        start -= 1;
+    }
+    while end < len(raw) and is_name_byte(raw[end]) {
+        end += 1;
+    }
+    return (start, end);
+}
+
+fn word_in(text: str, at: int) -> str {
+    let raw = text.encode();
+    let (start, end) = ends_of_word(raw, at);
+    return raw[start:end].decode_lossy();
+}
+
+# `text` with `name` for that word.
+fn with_word(text: str, at: int, name: str) -> str {
+    let raw = text.encode();
+    let (start, end) = ends_of_word(raw, at);
+    return raw[:start].decode_lossy() + name + raw[end:].decode_lossy();
+}
+
+# What becomes of `text` when a client takes each of what is `told` at the byte `at`: the whole
+# word there is that name, and nothing else has changed. If the text had no syntax error, it still
+# has none. And with the declaration mended in the way in which it was to answer, there is none
+# either. Returns how many texts were parsed.
+fn check_each(told: Told, text: str, at: int, label: str) -> int {
+    let word = word_in(text, at);
+    # Where there was no word there may be no place for one, but after a dot, and what belongs to a
+    # word of the language does not belong to a name.
+    let has_place = if word == "" { at > 0 and text.encode()[at - 1] == DOT } else { lookup_keyword(word) is None };
+    let is_whole = has_place and errors(text) == 0;
+    let cursor = Cursor.new(text, at, NAME);
+    let mended: Mended | None = if cursor is None { None } else { mending.mend(cursor) };
+    if mended is not None {
+        check_text(f"{errors(mended.head + NAME + mended.tail)}", "0", f"errors {label}, mended");
+    }
+    let mut parsed = 0;
+    for shown in told.names {
+        let name = shown.split(":")[0];
+        let applied = told.applied(text, name);
+        check_text(applied, with_word(text, at, name), f"{label} with `{name}`");
+        # A word of the language needs what belongs to it.
+        if lookup_keyword(name) is not None {
+            continue;
+        }
+        if is_whole {
+            check_text(f"{errors(applied)}", "0", f"errors {label} with `{name}`");
+            parsed += 1;
+        }
+        if mended is not None {
+            let source = mended.head + name + mended.tail;
+            check_text(f"{errors(source)}", "0", f"errors {label} with `{name}`, mended");
+            parsed += 1;
+        }
+    }
+    return parsed;
+}
+
+# Each name of a program can be written again when it is not there yet, or half of it, and
+# whatever else is offered in its place is no syntax error.
+fn test_applied() {
+    let play = alone();
+    let text = sample();
+    let raw = text.encode();
+    check_text(f"{errors(text)}", "0", "errors in the sample");
+    let mut parsed = 0;
+    for place in names_in(raw) {
+        let (start, end) = place;
+        let name = raw[start:end].decode_lossy();
+        let (before, after) = (raw[:start].decode_lossy(), raw[end:].decode_lossy());
+        let half = name[:(len(name) + 1) // 2];
+        let told = told_in(play, f"{before}{half}█{after}");
+        let is_word = lookup_keyword(name) is not None;
+        # Without a word of the language there may be no syntax that anybody could parse.
+        if len(told.names) == 0 or is_word and told.is_incomplete {
+            continue;
+        }
+        let line = f"`{before.split('\n')[len(before.split('\n')) - 1]}{name}`";
+        # A pattern makes up names.
+        let is_new = before.endswith("=") and name in ["a", "b"];
+        if not is_new and not told.has(name) {
+            check_true(False, f"no `{name}` in {line}: {told.text()}, {told.said}");
+        }
+        if not is_word and lookup_keyword(half) is None {
+            check_text(f"{errors(before + half + after)}", "0", f"errors with half of {line}");
+        }
+        parsed += check_each(told, before + half + after, (before + half).byte_len(), f"in {line}");
+    }
+    check_true(parsed > 1000, "how many there are");
+}
+
+fn check_offered(play: Play, marked: str, name: str) {
+    let (text, at) = split(marked);
+    let told = told_in(play, marked);
+    check_true(told.has(name), f"`{name}` in {repr(marked)}: {told.text()}, {told.said}");
+    let _ = check_each(told, text, at, f"in {repr(marked)}");
+}
+
+# One of each way to mend a source that is not over yet, and what a client makes of it.
+fn test_table() {
+    let play = alone();
+    let types = "struct S {\n    x: int = 1\n}\nimpl S { fn m(self) {} }\nunion U {\n    One\n    Two(a: int)\n}\ntrait T {}\n";
+    for one in [
+        ("fn f(s: S) { s.█ }", "m"),
+        ("fn f(s: S) { s.y█yy(1); }", "m"),
+        ("fn f(s: S) { s.█yyy = 1; }", "x"),
+        ("fn f(s: S) { if s.x█ { 1; } }", "x"),
+        ("fn f(u: U) { if let U.█ = u { } }", "One"),
+        ("fn f(s: S) {\n    let a = g(s.█)\n    a;\n}", "x"),
+        ("fn f(s: S, u: U) {\n    match u {\n        U.One => s.a█\n        _ => 1,\n    }\n}", "x"),
+        ("fn f(s: S) {\n    if s.█\n    1;\n}", "x"),
+        ("fn f() -> █", "U"),
+        ("impl █", "T"),
+        ("fn f(s: S) {\n    match s.█\n    1;\n}", "x"),
+        ("fn f(u: U) {\n    match u {\n        U.T█\n        _ => {}\n    }\n}", "Two"),
+        ("const N: █", "S"),
+        ("fn f(s: S) { if a { g(1, s.█", "x"),
+        ("fn f(s: S) { let a = s.█ }", "x"),
+        ("fn f(s: S) { let a = if s.█ }", "x"),
+        ("fn f(s: S) { return match s.█ }", "x"),
+        ("fn f(s: S) { while s.█ }", "x"),
+        ("fn f(u: U) { match u { U.█ }", "Two"),
+        ("fn f(s: S) { print(f\"é😀 {s.█q}\"", "x"),
+        ("fn f(s: S) { g(\"é😀\", s.█é); }", "x"),
+        ("fn f(s: S) {\r\n    \"😀\"; s.a█b;\r\n}\r\n", "m"),
+        ("fn f(s: S) {\r    \"é\"; s.a█b;\r}", "m"),
+        ("im█", "import"),
+    ] {
+        let (marked, name) = one;
+        check_offered(play, types + marked, name);
+    }
+    # An `import` comes before all others.
+    for one in [("import std.f█oo;", "fs"), ("import std.█;", "fs"), ("import std.fs.re█;", "read_text")] {
+        let (marked, name) = one;
+        check_offered(play, f"{marked}\n{types}", name);
+    }
+}
+
+# Wherever the cursor is, whatever is offered takes the place of the word there, also if nobody has
+# written the rest of the line yet.
+fn test_anywhere() {
+    let play = alone();
+    let whole = sample().replace("\"dot\"", "\"é😀\", LIMIT").replace("\n    let shapes", "\r\n    let shapes");
+    let raw = whole.encode();
+    let (mut number, mut parsed) = (7, 0);
+    for i in range(300) {
+        number = (number * 1103515245 + 12345) % 2147483648;
+        let mut at = number // 8 % len(raw);
+        while (raw[at] & 0xC0) == 0x80 {
+            at -= 1;
+        }
+        let mut rest = at;
+        if i % 2 == 1 {
+            while raw[rest] != NEW_LINE {
+                rest += 1;
+            }
+        }
+        let (head, tail) = (raw[:at].decode_lossy(), raw[rest:].decode_lossy());
+        parsed += check_each(told_in(play, f"{head}█{tail}"), head + tail, at, f"at the byte {at}, {i}");
+    }
+    check_true(parsed > 1000, "how many there are");
+}
+
+# What a value has that is of another type each time does not depend on how often it is which.
+fn test_types() {
+    let play = alone();
+    let types = "struct A {\n    x: int\n    only: int\n}\nstruct B {\n    x: str\n    other: int\n}\nimpl A { fn both(self) {} }\nimpl B { fn both(self) {} }\n";
+    let body = "fn f(s: S) { const for f in @fields(S) { @field(s, f).█; } }";
+    for place in [0, 500, 1001] {
+        let fields = [f"    f{i}: A" for i in range(1002)];
+        fields[place] = f"    f{place}: B";
+        let told = told_in(play, f"{types}struct S {{\n{'\n'.join(fields)}\n}}\n{body}");
+        check_text(f"{told.text()}, {told.about('x')}", "both x, 5 -", f"what all of them have, with another one at {place}");
+    }
+}
+
+fn narrowed(told: Told, prefix: str) -> str {
+    let names = [shown for shown in told.names if shown.startswith(prefix)];
+    return " ".join(names);
+}
+
+# A client that has got all of them does not have to ask again: the answer to what it has written
+# since then is a part of the first one.
+fn test_narrowed() {
+    let play = alone();
+    let text = sample();
+    let mut asked = 0;
+    for mark in ["value.|name()", "return self.|x", "Shape.|Dot =>", "= Point.|new", "Self { return |Self", "(value: |T"] {
+        let at = text.find(mark.replace("|", "")) + mark.find("|");
+        let head = text[:at];
+        let mut tail = text[at:].encode();
+        while is_name_byte(tail[0]) {
+            tail = tail[1:];
+        }
+        let rest = tail.decode_lossy();
+        let first = told_in(play, f"{head}█{rest}");
+        check_true(not first.is_incomplete and len(first.names) > 0, f"all of them at {mark}: {first.text()}");
+        for shown in first.names {
+            let name = shown.split(":")[0];
+            for length in [1, len(name) // 2, len(name)] {
+                let prefix = name[:max(length, 1)];
+                let later = told_in(play, f"{head}{prefix}█{rest}");
+                check_true(not later.is_incomplete, f"after {prefix} at {mark}");
+                check_text(narrowed(later, prefix), narrowed(first, prefix), f"what begins with {prefix} at {mark}");
+                asked += 1;
+            }
+        }
+    }
+    check_true(asked > 50, "how often it was asked");
+}
+
+# A function that the checker cannot come to the end of says nothing, but another one does.
+fn test_limits() {
+    let play = alone();
+    let shape = "struct S {\n    x: int\n}\n";
+    let pairs = "\n".join([f"    let x{i} = (x{i - 1}, x{i - 1});" for i in range(1, 60)]);
+    let heavy = f"    let x0 = 1;\n{pairs}\n";
+    check_text(told_in(play, f"{shape}fn f(s: S) {{\n{heavy}    s.█\n}}").text(), "…", "no room");
+    let other = f"{shape}fn g() {{\n{heavy}}}\nfn f(s: S) {{ s.█ }}";
+    check_text(told_in(play, other).text(), "x", "no room for another function");
+    let fields = "\n".join([f"    a{i}: int" for i in range(100)]);
+    let many = f"struct M {{\n{fields}\n}}\n{shape}";
+    let nested = "const for a in @fields(M) { const for b in @fields(M) { const for c in @fields(M) { g(); } } }";
+    let source = f"{many}fn g() {{}}\nfn f(s: S) {{ {nested} s.█ }}";
+    check_text(told_in(play, source).text(), "…", "a limit of the checker");
+    let apart = f"{many}fn g() {{}}\nfn h() {{ {nested} }}\nfn f(s: S) {{ s.█ }}";
+    check_text(told_in(play, apart).text(), "x", "a limit in another function");
+}
+
+pub fn run() {
+    test_limits();
+    test_table();
+    if env.get("TYPHOON_GC_STRESS") is None {
+        test_applied();
+        test_anywhere();
+        test_types();
+        test_narrowed();
+    }
+}

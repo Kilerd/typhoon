@@ -17,28 +17,64 @@ import sema.pipeline.CheckOptions;
 import sema.query.QueryIndex;
 import sema.query.SymbolKind;
 import sema.query_hunt.Hunt;
+import sema.query_probe.Probe;
+import sema.query_probe.ProbeUse;
 import sema.query_tests_support as shared;
 import sema.state.Checker;
 import sema.state_generics.Frame;
 import sema.type_room_tests_programs as programs;
 import stdsrc.mod.StdSources;
 
-# Who looks: nobody, an index of everything, or a hunt.
+# Who looks: nobody, an index of everything, a hunt, or somebody who asks what a value has.
 enum Look {
     Nobody
     Index
     Hunt
+    Probe
 }
 
 struct Seen {
     index: QueryIndex | None
+    # Whether a value was found where one was asked about, and how many names could be asked about.
+    is_told: bool
+    places: int
     sources: SourceMap
     # What was said, made and lowered, a line for each.
     all: list<str>
 }
 
-# Checks the program at `entry`, while `look` is looking, which hunts for `names`.
-fn see(provider: SourceProvider, entry: str, std: StdSources, look: Look, names: list<str>) -> Seen | None {
+# The names after a `.` in the first file, except for those of an `import`.
+fn after_dots(sources: SourceMap) -> list<tuple<int, int, int>> {
+    let found: list<tuple<int, int, int>> = [];
+    let (mut is_import, mut is_dot) = (False, False);
+    for token in lexer.tokenize(0, sources.text(0), diag_types.DiagnosticBag.new()) {
+        let was_dot = is_dot;
+        is_dot = False;
+        match token.kind {
+            TokenKind.Import => { is_import = True; }
+            TokenKind.Semi => { is_import = False; }
+            TokenKind.Dot => { is_dot = not is_import; }
+            TokenKind.Ident(_) => {
+                if was_dot {
+                    found.append(token.span);
+                }
+            }
+            _ => {}
+        }
+    }
+    return found;
+}
+
+# Checks the program at `entry`, while `look` is looking, which hunts for `names`, or asks what
+# there is at one of the names after a `.`, by its number `which` or the one in the middle.
+fn see(
+    provider: SourceProvider,
+    entry: str,
+    std: StdSources,
+    look: Look,
+    names: list<str>,
+    which: int = -1,
+) -> Seen | None {
     let sources = SourceMap.new();
     let diags = diag_types.DiagnosticBag.new();
     let modules = loader_mod.load_with_std_sources(provider, entry, std, sources, diags);
@@ -49,10 +85,19 @@ fn see(provider: SourceProvider, entry: str, std: StdSources, look: Look, names:
         return None;
     }
     let mut index: QueryIndex | None = None;
+    let mut probe: Probe | None = None;
+    let places = after_dots(sources);
     match look {
         Look.Nobody => {}
         Look.Index => { index = QueryIndex.new(sources, None); }
         Look.Hunt => { index = QueryIndex.hunting(sources, None, Hunt.of_names(names)); }
+        Look.Probe => {
+            let i = if which < 0 { len(places) // 2 } else { which };
+            let at = if i < len(places) { places[i] } else { (0, 0, 0) };
+            let asked = Probe.new(at, ProbeUse.Read, "");
+            index = QueryIndex.probing(sources, asked);
+            probe = asked;
+        }
     }
     let options = CheckOptions(mode=ImportMode.Program, needs_main=False, index=index);
     let run = pipeline.run_check(modules, std, diags, options);
@@ -70,7 +115,8 @@ fn see(provider: SourceProvider, entry: str, std: StdSources, look: Look, names:
     if program is not None {
         all.append(shared.lowered(program));
     }
-    return Seen(index=index, sources=sources, all=all);
+    let is_told = if probe is None { False } else { probe.is_told() };
+    return Seen(index=index, is_told=is_told, places=len(places), sources=sources, all=all);
 }
 
 # Adds everything that was requested while `c` has checked a program to `all`, in the order in which
@@ -96,20 +142,30 @@ fn frames(stack: list<Frame>) -> list<str> {
 }
 
 # Compares what is there when nobody looks, and when somebody does. Returns what there is with the
-# index of everything, or `None` for a program that does not load.
-fn check_same(provider: SourceProvider, entry: str, std: StdSources, names: list<str>) -> Seen | None {
+# index of everything, or `None` for a program that does not load. `told` counts those in which
+# the value is known that was asked about.
+fn check_same(
+    provider: SourceProvider,
+    entry: str,
+    std: StdSources,
+    names: list<str>,
+    told: list<str>,
+) -> Seen | None {
     let alone = see(provider, entry, std, Look.Nobody, names);
     if alone is None {
         return None;
     }
     let mut found: Seen | None = None;
-    for look in [Look.Hunt, Look.Index] {
+    for look in [Look.Hunt, Look.Probe, Look.Index] {
         let other = see(provider, entry, std, look, names);
         if other is None {
             tests.fail(f"{entry} does not load again");
             return None;
         }
         tests.check_lines(other.all, alone.all, f"{entry}, with {look.name}");
+        if other.is_told {
+            told.append(entry);
+        }
         found = other;
     }
     return found;
@@ -170,11 +226,12 @@ fn test_small() {
     let std = StdSources.production();
     let kinds: set<SymbolKind> = set();
     let requests: set<str> = set();
+    let told: list<str> = [];
     for program in programs.all() + others() {
         let (label, lines) = program;
         let text = tests.text(lines);
         let provider = SourceProvider.memory(MemoryProvider.from_entries([("main.ty", text)]));
-        let found = check_same(provider, "main.ty", std, names_of(text));
+        let found = check_same(provider, "main.ty", std, names_of(text), told);
         if found is None {
             tests.fail(f"{label} does not load");
             return;
@@ -193,24 +250,55 @@ fn test_small() {
     }
     let missing = [kind.name for kind in SymbolKind.values() if kind not in kinds];
     tests.check_lines(missing, [], "kinds of names in no program");
+    tests.check_true(len(told) > 3, f"only {len(told)} programs tell what a value has");
     for kind in ["instance", "function", "traits"] {
         tests.check_true(kind in requests, f"no program has requested one: {kind}");
     }
+}
+
+# Asks about each name after a `.` of a few programs in turn.
+fn test_places() {
+    let std = StdSources.production();
+    let small = programs.all();
+    let (mut asked, mut told) = (0, 0);
+    for program in others() + [small[2], small[6]] {
+        let (label, lines) = program;
+        let provider = SourceProvider.memory(MemoryProvider.from_entries([("main.ty", tests.text(lines))]));
+        let alone = see(provider, "main.ty", std, Look.Nobody, []);
+        if alone is None {
+            tests.fail(f"{label} does not load");
+            return;
+        }
+        for i in range(alone.places) {
+            let other = see(provider, "main.ty", std, Look.Probe, [], i);
+            if other is not None {
+                tests.check_lines(other.all, alone.all, f"{label}, asked about name {i}");
+                asked += 1;
+                if other.is_told {
+                    told += 1;
+                }
+            }
+        }
+    }
+    tests.check_true(told > 3, f"only {told} of {asked} names tell what a value has");
 }
 
 # Real programs. Those with a mistake that the loader finds are nothing for the checker.
 fn test_corpus() {
     let std = StdSources.production();
     let names = ["x", "n", "self", "Self", "name", "main", "T", "value", "len", "print"];
-    for path in tests.programs_in("tests/run") + tests.programs_in("examples") {
-        if check_same(SourceProvider.fs(), path, std, names) is None {
+    let told: list<str> = [];
+    let right = tests.programs_in("tests/run") + tests.programs_in("examples");
+    for path in right {
+        if check_same(SourceProvider.fs(), path, std, names, told) is None {
             tests.fail(f"{path} does not load");
         }
     }
+    tests.check_true(len(told) * 4 > len(right), f"only {len(told)} of {len(right)} programs tell what a value has");
     let mut count = 0;
     let wrong = tests.programs_in("tests/fail");
     for path in wrong {
-        if check_same(SourceProvider.fs(), path, std, names) is not None {
+        if check_same(SourceProvider.fs(), path, std, names, told) is not None {
             count += 1;
         }
     }
@@ -219,13 +307,14 @@ fn test_corpus() {
 
 fn test_compiler() {
     let entry = "compiler/main.ty";
-    if check_same(SourceProvider.fs(), entry, StdSources.production(), ["name", "append"]) is None {
+    if check_same(SourceProvider.fs(), entry, StdSources.production(), ["name", "append"], []) is None {
         tests.fail(f"{entry} does not load");
     }
 }
 
 pub fn run() {
     test_small();
+    test_places();
     if env.get("TYPHOON_GC_STRESS") is None and tests.has_sources("who looks at a program") {
         test_corpus();
         test_compiler();

@@ -1,0 +1,331 @@
+# Taking what has a syntax error out of the files of a program, and each `import` that leads
+# nowhere. The checker has to know the type of one value, and it only takes a program that has
+# loaded without any error.
+#
+# What is taken out is replaced by spaces, so everything else stays where it is. A name that is
+# not there any more means nothing, and what uses it has no type. That is why nothing may go that
+# has the name of something builtin: then it would mean that.
+
+import ast.items.ImportDecl;
+import ast.items.ImportKind;
+import ast.items.Module;
+import diag.types as diag_types;
+import diag.types.Diagnostic;
+import lexer.mod as lexer;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import lsp.completion_declared as declared;
+import lsp.completion_unit as units;
+import lsp.completion_unit.Closing;
+import lsp.completion_unit.Layout;
+import lsp.completion_unit.Unit;
+import lsp.completion_unit.UnitKind;
+import parser.mod as parser_mod;
+import parser.state.diag_primary_span;
+
+const NEW_LINE: int = 0x0A;
+const RETURN: int = 0x0D;
+const SPACE: int = 0x20;
+
+# How many bytes one entry of `Page.marks` is about.
+pub const STRIDE: int = 16;
+
+# One file with errors. All of them are looked at before anything is taken out. Declarations may be
+# in each other in any number, and something may be wrong with each of them. So what is known about
+# one is found out for all of them at once, and what goes is put together before it is looked at.
+struct Page {
+    raw: bytes
+    tokens: list<Token>
+    layout: Layout
+    closing: Closing
+    # For each piece of `STRIDE` bytes the last token that begins before it or with its first byte.
+    marks: list<int>
+    # For each token the first `{` from there on, or how many tokens there are.
+    braces: list<int>
+    # For each token that is in no unit, the first one of those around it, and the one after them.
+    starts: list<int>
+    stops: list<int>
+    # For each token up to where the most goes that begins there, or 0. The same for each `import`
+    # that the parser has understood.
+    ends: list<int>
+    imports: list<int>
+    # Where the first unit with an error begins that lacks a bracket, or the end of the file. The
+    # parser takes what follows for a part of it, so what it says about that means nothing.
+    reliable: int
+}
+
+# What was taken out of the files of one program.
+pub struct Blanks {
+    # Whether anything is gone.
+    has_any: bool
+    # How many bytes were looked at to take something out, each time counted, and how many words to
+    # find where the errors are.
+    looked: int
+    sought: int
+}
+
+fn is_brace(kind: TokenKind, opens: bool) -> bool {
+    return units.bracket(kind) == if_open(opens);
+}
+
+fn if_open(opens: bool) -> int {
+    return if opens { 3 } else { -3 };
+}
+
+# For each piece of `STRIDE` bytes of a file with `size` the last of its tokens that begins before
+# it or with its first byte.
+fn marks_of(tokens: list<Token>, size: int) -> list<int> {
+    let marks: list<int> = [];
+    let mut last = 0;
+    for piece in range(size // STRIDE + 1) {
+        while last + 1 < len(tokens) and tokens[last + 1].span[1] <= piece * STRIDE {
+            last += 1;
+        }
+        marks.append(last);
+    }
+    return marks;
+}
+
+impl Page {
+    fn new(text: str) -> Self {
+        let raw = text.encode();
+        let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+        let layout = units.layout_of(raw, tokens);
+        let braces = [len(tokens) for _ in tokens];
+        let starts = [at for at in range(len(tokens))];
+        let stops = [at + 1 for at in range(len(tokens))];
+        for at in range(1, len(tokens)) {
+            if layout.owners[at - 1] < 0 {
+                starts[at] = starts[at - 1];
+            }
+        }
+        for back in range(1, len(tokens)) {
+            let at = len(tokens) - 1 - back;
+            braces[at] = braces[at + 1];
+            if is_brace(tokens[at].kind, True) {
+                braces[at] = at;
+            }
+            if layout.owners[at + 1] < 0 {
+                stops[at] = stops[at + 1];
+            }
+        }
+        return Page(
+            raw=raw,
+            tokens=tokens,
+            layout=layout,
+            closing=units.closing_of(tokens, layout),
+            marks=marks_of(tokens, len(raw)),
+            braces=braces,
+            starts=starts,
+            stops=stops,
+            ends=[0 for _ in tokens],
+            imports=[0 for _ in tokens],
+            reliable=len(raw) + 1,
+        );
+    }
+
+    # The number of the last token that begins at the byte `at` or before it. That is never further
+    # than `STRIDE` tokens from what the marks say, however many there are.
+    fn token_at(self, blanks: Blanks, at: int) -> int {
+        let mut found = self.marks[at // STRIDE];
+        blanks.sought += 1;
+        while found + 1 < len(self.tokens) and self.tokens[found + 1].span[1] <= at {
+            found += 1;
+            blanks.sought += 1;
+        }
+        return found;
+    }
+
+    # Takes out the tokens from `first` up to, but without, `end`.
+    fn cut(self, first: int, end: int) {
+        self.ends[first] = max(self.ends[first], end);
+    }
+
+    # Takes out the `import` with the token `first` that ends at the byte `end`, and its `;`. The
+    # parser has understood it, so its words are no names, but for the one that it gives. If more
+    # than one thing is wrong with it, that is looked for only once.
+    fn cut_import(self, blanks: Blanks, first: int, end: int) {
+        if self.imports[first] > 0 {
+            return;
+        }
+        let mut after = first + 1;
+        while self.tokens[after].span[1] < end {
+            after += 1;
+        }
+        blanks.sought += after - first;
+        match self.tokens[after].kind {
+            TokenKind.Semi => { after += 1; }
+            _ => {}
+        }
+        self.imports[first] = after;
+    }
+
+    # Takes out what has the error at the token `at`: of a function its body, if there is still
+    # anything in it, and otherwise the whole declaration.
+    fn cut_error(self, at: int) {
+        let owner = self.blamed(at);
+        if owner < 0 {
+            # All around it that is in no declaration.
+            self.cut(self.starts[at], self.stops[at]);
+            return;
+        }
+        let unit = self.layout.units[owner];
+        if self.closing.lacking[owner] {
+            self.reliable = min(self.reliable, self.tokens[unit.first].span[1]);
+        }
+        if unit.kind == UnitKind.Function {
+            let open = self.body_of(unit);
+            if open >= 0 and open + 2 < unit.end {
+                self.cut(open + 1, unit.end - 1);
+                return;
+            }
+        }
+        self.cut(unit.first, unit.end);
+    }
+
+    # The unit in which something is wrong when that is seen at `token`, or -1. Where one begins,
+    # or the file is over, it may be the one before that lacks a bracket.
+    fn blamed(self, token: int) -> int {
+        let owners = self.layout.owners;
+        let owner = owners[token];
+        if token == 0 {
+            return owner;
+        }
+        let before = owners[token - 1];
+        let mut begins = token == len(self.tokens) - 1;
+        if owner >= 0 {
+            begins = begins or self.layout.units[owner].first == token;
+        }
+        if not begins or before < 0 or before == owner {
+            return owner;
+        }
+        return if owner < 0 or self.closing.lacking[before] { before } else { owner };
+    }
+
+    # The `{` of the body of `unit`, or -1 if it is not closed.
+    fn body_of(self, unit: Unit) -> int {
+        let at = self.braces[unit.word];
+        let is_closed = is_brace(self.tokens[unit.end - 1].kind, False) and at < unit.end - 1;
+        return if is_closed { at } else { -1 };
+    }
+
+    # The text without what goes, or `None` if that may not go, or if nothing does. The bytes from
+    # `keep` on have to stay, if that is one of them. `imports` are those that the parser has
+    # understood, and it begins declarations at the bytes `begins`.
+    fn result(self, blanks: Blanks, imports: list<ImportDecl>, begins: list<int>, keep: int) -> str | None {
+        let mut changes = False;
+        let out = self.raw[:];
+        let both = [max(self.ends[at], self.imports[at]) for at in range(len(self.tokens))];
+        for piece in joined(both) {
+            let (start, end) = (self.tokens[piece[0]].span[1], self.tokens[piece[1] - 1].span[2]);
+            if start <= keep and keep < end {
+                return None;
+            }
+            blanks.looked += end - start;
+            for at in range(start, end) {
+                if out[at] != NEW_LINE and out[at] != RETURN and out[at] != SPACE {
+                    out[at] = SPACE;
+                    changes = True;
+                }
+            }
+        }
+        if not changes {
+            return None;
+        }
+        let bindings = [item.binding() for item in imports];
+        let names = [name.name for name in bindings if out[name.span[1]] == SPACE];
+        let pieces = joined(self.ends);
+        let mut next = 0;
+        for name in declared.names_in(self.raw, self.tokens, self.layout, begins, 0, len(self.tokens)) {
+            while next < len(pieces) and pieces[next][1] <= name.at {
+                next += 1;
+            }
+            if next < len(pieces) and pieces[next][0] <= name.at {
+                names.append(name.name);
+            }
+        }
+        for name in names {
+            if declared.is_builtin(name) {
+                return None;
+            }
+        }
+        return out.decode_lossy();
+    }
+}
+
+# What goes if the tokens from each one up to `ends` of it do, unless that is 0. No token is in two
+# of these pieces, and between two of them something stays.
+fn joined(ends: list<int>) -> list<tuple<int, int>> {
+    let out: list<tuple<int, int>> = [];
+    for first in range(len(ends)) {
+        if ends[first] == 0 {
+            continue;
+        }
+        let last = len(out) - 1;
+        if last >= 0 and first <= out[last][1] {
+            out[last] = (out[last][0], max(out[last][1], ends[first]));
+        } else {
+            out.append((first, ends[first]));
+        }
+    }
+    return out;
+}
+
+# What a file says when it is parsed on its own: where each error is, and what it is. The bytes at
+# which the parser begins declarations go into `begins`.
+fn errors_in(text: str, begins: list<int>) -> set<tuple<int, str>> {
+    let bag = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_noting(0, text, bag, begins);
+    let errors: set<tuple<int, str>> = set();
+    for diag in bag.items {
+        let span = diag_primary_span(diag);
+        if span is not None {
+            errors.add((span[1], diag.message));
+        }
+    }
+    return errors;
+}
+
+impl Blanks {
+    pub fn new() -> Self {
+        return Blanks(has_any=False, looked=0, sought=0);
+    }
+
+    # The text of a file without what is wrong in it, or `None` if that cannot be done. `text` is
+    # what was parsed as `module`, and `diags` are the errors that the loader has found there. The
+    # name that begins at the byte `keep` has to stay, or -1.
+    pub fn clean(self, text: str, module: Module, diags: list<Diagnostic>, keep: int) -> str | None {
+        let page = Page.new(text);
+        let begins: list<int> = [];
+        let own = errors_in(text, begins);
+        # The imports that lead nowhere, by the first byte of each name in their paths.
+        let lost: dict<int, ImportDecl> = {};
+        for item in module.imports {
+            if item.kind == ImportKind.Unresolved {
+                for segment in item.path.segments {
+                    lost[segment.span[1]] = item;
+                }
+            }
+        }
+        for diag in diags {
+            let span = diag_primary_span(diag);
+            if span is None {
+                return None;
+            }
+            let at = span[1];
+            let item = lost.get(at);
+            if (at, diag.message) in own {
+                if at < page.reliable {
+                    page.cut_error(page.token_at(self, at));
+                }
+            } else if item is not None {
+                page.cut_import(self, page.token_at(self, item.span[1]), item.span[2]);
+            } else {
+                # Something that the loader does not allow, such as two files that need each other.
+                return None;
+            }
+        }
+        self.has_any = True;
+        return page.result(self, module.imports, begins, keep);
+    }
+}

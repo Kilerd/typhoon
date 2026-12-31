@@ -54,6 +54,7 @@ impl FieldAccess for Checker {
     # The struct and the index of the field `obj.name`; `None` after reporting that
     # there is none.
     fn resolve_field(self, obj: HirExpr, name: Ident) -> tuple<int, int> | None {
+        self.probe_value(name, obj.ty);
         match self.types.get(obj.ty) {
             TypeKind.Error => {}
             TypeKind.Struct(id) => {

@@ -1,0 +1,273 @@
+# Self-tests of which names a file has from its words, `lsp.completion_declared`.
+
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.Token;
+import lsp.completion_declared as declared;
+import lsp.completion_unit as units;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import parser.mod as parser_mod;
+
+fn tokens_of(text: str) -> list<Token> {
+    return lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+}
+
+# The names that `text` has from its tokens from the byte `first` on, as its words say, or also as
+# the parser does.
+fn names_of(text: str, first: int, is_parsed: bool) -> str {
+    let (raw, tokens) = (text.encode(), tokens_of(text));
+    let begins: list<int> = [];
+    if is_parsed {
+        let _ = parser_mod.parse_noting(0, text, diag_types.DiagnosticBag.new(), begins);
+    }
+    let found = declared.names_in(raw, tokens, units.layout_of(raw, tokens), begins, 0, len(tokens));
+    return " ".join([name.name for name in found if tokens[name.at].span[1] >= first]);
+}
+
+fn check(text: str, expected: str) {
+    check_text(names_of(text, 0, False), expected, f"the names in {repr(text)}");
+}
+
+# The same for the declaration in which `text` ends.
+fn check_last(text: str, expected: str) {
+    let (raw, tokens) = (text.encode(), tokens_of(text));
+    let layout = units.layout_of(raw, tokens);
+    let unit = layout.units[layout.owners[len(tokens) - 2]];
+    let first = tokens[unit.first].span[1];
+    check_text(names_of(text, first, False), expected, f"the names at the end of {repr(text)}");
+}
+
+fn test_declarations() {
+    check("import a.b as c;\npub const D: int = 1;\n@derive(Eq)\nstruct E { f: int }\nunion G { H }\nenum I { J }", "a b c D E G I");
+    check("fn s<T>(u: V) -> W {\n    let x = y;\n    const for z in a {}\n    const if b {}\n    struct => {}\n}", "s");
+    check("import a.b\nc.d e;\npub f g(h);\nfn (i);\nstruct\nfn", "a b f g");
+    check("fn a() {} fn b() {}\nstruct c {} union d {} e;", "a b c d");
+    check("fn a() {\n    x } fn b() {\n}", "a b");
+}
+
+# What is in the braces of a declaration is no name of the file, and what comes after them is.
+fn test_members() {
+    check("pub trait K {\n    fn l(self);\n    pub fn m(self) { n(o); }\n}\nextern p {\n    fn q(r: int);\n}", "K p");
+    check("impl C { fn d(self) {} pub fn e(self) {} }", "");
+    check("impl C { fn d(self) {} } fn e() {} pub fn f() {}", "e f");
+    check("impl C {\n    fn d(self) {} fn e(self) {}\n} fn f() {}", "f");
+    check("impl C {\n    const D: int = 1; pub d;\n    struct E {}\n}", "");
+    check("struct A { b: int, c: int = 1 } d: int = 1;", "A d");
+    check("fn a(\n    b: int,\nc: int,\n) {\nd: int = 1;\n}", "a");
+    check("fn a() {\n    fn b() {}\n    import c;\n}", "a");
+    # With one of the braces missing, or one too much.
+    check("impl A {\n    fn b() {\n  } }\n    fn c() {}", "c");
+    check("impl A {\n    fn b() {\n    fn c() {}\n}\nfn d() {}\n    fn e() {}", "d e");
+    check("impl A {\n    fn b() {\n        x }\n        fn c() {}\n}", "");
+    check("impl C\n    fn d() {}", "d");
+    check("impl C { fn d(self) {} struct E {}", "E");
+    check("fn a() { if b { } fn c() {}", "a c");
+    check("impl A {\n    fn b(self) { if c { } fn d(self) {}\n}", "");
+    check("a; fn b() { if c { } fn d() {}", "b d");
+    check_last("impl A {\n    fn b(self) {}\n    fn c(self) {}", "");
+    check_last("}\nimpl A {\n    fn b(self) {}", "");
+    check_last("fn a() {\nimpl B\n    fn c() {}", "c");
+    check_last("impl A {\nfn b(self) {}\n}", "");
+}
+
+# What is no declaration, but says that something has a name.
+fn test_statements() {
+    check("a: int = 1;", "a");
+    check("a: int;", "a");
+    # The parser looks for the colon in the next line as well, but not for anything else.
+    check("a\n: int = 1;\n  b\n\n  # c\n  : int = 1;", "a b");
+    check("a\n= 1;\nb,\nc: int;\nlet\nd = 1;", "c d d");
+    check("a = 1; b, c = d;", "a b c");
+    check("let a = b; let mut c: int = 1;\nlet (d, (e, f)) = g;\nlet h", "a c d e f h");
+    check("fn a() {} b = 1;\nc,\nd = 1;", "a b d");
+    check("class a {}\ndef b(c):\ntype d = e;\nvar f;", "a b d f");
+    check("from a import b;", "b");
+    # These give nothing a name.
+    check("a;\nb(c=1);\nd.e = 1;\nf[g] = 1;\nh + i = 1;\n(j)\nk,\nl", "");
+    check("fn a() -> b:\n    c;", "a");
+    check("a(b: int)", "");
+    # Neither do lines further right than a declaration that lacks a `{`, or has a `}` too much. But
+    # the parser takes these for declarations wherever they are, as it does with this constant.
+    check("fn a() -> b\n    c = 1;\n}\nd = 1;", "a d");
+    check("fn a() -> b\n    let c = 1;\n}\nlet d = 1;", "a c d");
+    check("fn a() {\n    b(c.};\n    let d = 1; let e = 1;\n    f = 1;\n}", "a d e");
+    check("fn a() -> b\n    c: int = 1;\n    d(e);\n}", "a c");
+    check("fn a() -> b\n    c\n    : int = 1;\n}", "a c");
+    # It is the innermost one that counts.
+    check("fn a() {\nb; }\n fn c() {\nd; }\n e = 1;\n  f = 1;", "a c e");
+    # In braces they do not, and neither below a line that ends in `:`.
+    check("fn a() { b: int = 1; c = 1; let d = 1; }", "a");
+    check("a = {\n    b: 1,\n    c: 2,\n}", "a");
+    check("class a:\n    b: int\n    c = 1\nd = 1\n    e = 1", "a b d e");
+    check("def a(b):\n    if b:\n        c = 1\n    d = 1\ne = 1", "a e");
+    check("struct a:\n    b: int\n", "a b");
+    check("    class a:\n        b = 1\n    c = 1", "a c");
+    # A line further left is not in a declaration that lacks a bracket.
+    check("fn a() {\n    b = 1;\nc = 1; d = 1;\n    e = 1;", "a c");
+    check("fn a() {\n    b = 1;\nc = 1;\n}", "a");
+    check("const a: int = (\nb: int = 1;", "a b");
+    check("impl A {\n    fn b(self) {\n    c = 1;\n  d = 1;\ne = 1;", "e");
+    check("a(\n    b = 1;\nc = 1;", "c");
+    # How far left that is, the block says that a method is in.
+    check_last("impl A {\n    fn b(self) {\n    c = 1;\n  d = 1;\ne = 1;", "e");
+    check_last("impl A\n    fn b() {\n    c = 1;\n  d = 1;", "b c d");
+}
+
+# A bracket that somebody has forgotten to close hides no name, and neither does what it is around.
+fn test_open() {
+    check("g(1\n    a: int;", "a");
+    check("g(1\n    a\n: int;", "a");
+    check("g([(1\n    a: int = 1; let b = 1;", "a b");
+    check("g(1\n    let mut a = 1;\n    const b\n    let (c,\n d) = 1;", "a b c d");
+    check("g(\n a: int;\n)\n", "a");
+    check("g(\n let a = 1;\n)\n", "a");
+    # Not in one line, where a type may be given to something in brackets.
+    check("g(a: int); g(1, b: int;", "");
+    # What is given to a function is no name, but only as long as its bracket is closed.
+    check("fn a(\n    b: int,\n    c\n: int) {}", "a");
+    check("fn a(\n    b: int,\n    c\n: int = 1;", "a b c");
+    check("fn a(\n    b: int\n}\nfn c() {}", "a b c");
+    check("struct a {\n    b: int\n    c: int\n}", "a");
+    check("fn a() { g(\n    b: int;\n    let c = 1;\n) }", "a");
+    # A line further left is behind that, unless a brace says that it is not.
+    for indent in ["", " ", "    "] {
+        for one in ["let c = 1;", "let mut c: b = 1;", "c: int = 1;", "c, e: int = 1, 2;", "c = 1;"] {
+            check(f"fn a( {{\nb(1);\n{indent}{one}\n}}\nlet d = 1;", "a d");
+        }
+        check(f"fn a( {{\nb(1);\n{indent}let c = 1;", "a c");
+        check(f"fn a( {{\nb(1);\n}}\n{indent}let c = 1;", "a c");
+        check(f"fn a( {{\nif b {{\n{indent}let c = 1;\n    }}\n{indent}let d = 1;", "a d");
+    }
+    # In a body whose brace is not closed the parser takes this for a declaration, too, but there a
+    # field is one, and so is what is in braces that are closed.
+    check("fn a() {\n    b: int = 1;\n    c = 1;", "a b");
+    check("fn a() {\n    if b {\n        c: int;\n    }\n    d: int;", "a d");
+    check("struct a {\n    b: int\n    c: int", "a");
+    # Of a declaration that is in another one, only its own brackets count.
+    for last in ["let c = 1;", "c: int;", "c\n : int;", "c = 1;", "const c;"] {
+        for around in ["()", "[]"] {
+            let (open, close) = (around[:1], around[1:]);
+            check(f"fn a() {{\nlet = 1; }}\ng{open}\n fn b() {{\nlet = 1; }}\n {last}\n{close}", "a b c");
+        }
+        check(f"fn a() {{\nlet = 1; }}\ng{{\n fn b() {{\nlet = 1; }}\n {last}\n}}", "a");
+    }
+    check("fn a() {\nx; }\ng(\n fn b() {\nx; }\n  fn c() {\nx; }\n d = 1;\n)", "a b c d");
+    check("fn a() {\nx; }\ng(\n fn b() {\nx;\n d = 1; } )", "a b");
+}
+
+# Patterns and words that go on in the next line, and those that do not.
+fn test_lines() {
+    check("const mut a\nb(c", "a");
+    check("let (a\nb", "a b");
+    check("let a,\nb(", "a b");
+    check("let (a: b, c) = 1;", "a b c");
+    check("(a, b) = 1;", "a b");
+    check("a, b: c = 1, 2;", "a b");
+    check("a, b\n: c;", "a b");
+    check("a, b\n= 1;", "");
+    check("(a, b): c = 1;", "a b");
+    check("(a: b, c) = 1;", "");
+    check("a, b c = 1;\nd, e f: g;", "c f");
+    check("a() = 1;", "");
+    check("fn\na(b) {}", "a");
+    check("static mut a: b", "a");
+    check("a b\nc", "b");
+    check("{\na\n b c", "c");
+    check("a(b\n (c, d) = 1;", "");
+    check("pub\na", "a");
+}
+
+# A line further left than what lacks a bracket, brackets that close more than those of their own
+# declaration, and declarations behind others in one line.
+fn test_after() {
+    check("struct a {\n pub b", "a b");
+    check("impl a {\nb(c\n fn d(e: f,\n 1;\n", "d");
+    check("impl a {\nb(c: d)\n e: f;\n    fn g() {} fn h() {}\n", "e g h");
+    check("fn a() {\nfn b() {} fn c() {}", "a b c");
+    check("fn a(\n } }\nb = 1;", "a b");
+    check(" fn a(\n } }\n b\nc = 1;\nmut d: e\n", "a c d");
+    check("a(\n    b:\n        1);\n        c = 1;", "b c");
+    check("{\nfn a() {}\n}", "");
+    check("{\na b\nfn c() {}\n};", "b");
+    check("pub fn a({\nimport b\n}\n", "a");
+    check("pub fn a({\n # b\n let = 1;\n  )\n  trait c { fn d(self); }\n", "a c");
+    check("b(\nconst a: c = {\nd: e }", "a");
+    check("fn a() {\nlet b = 1; c: d;\n", "a b");
+    check("}\n{\n a b\n let = 1; }", "");
+    check("(a, b) = 1;\n  c(\nd e\n let mut\n    )", "a b e");
+    check("c(\nlet a = (\n d(1\n  e b\n    )\n  mut f: g\n d(1", "a b");
+    check("pub fn a({\n b(1\n  c\n: d = 1;\n  )", "a c");
+    # The inner ones close the brackets of those around them, and then these go on.
+    check("fn a() {\n fn b() {\n } }\n c = 1;\n", "a c");
+    check("fn a() {\n fn b() {\n  fn c() {\n   } } }\n  let d = 1;\n let e = 1;\n", "a d e");
+    check("fn a(\n fn b(\n  fn c({\n   }) ) )\n  let d = 1;\n let e = 1;\n", "a b c d e");
+}
+
+# Of which names a declaration may come.
+fn test_items() {
+    for one in [
+        ("let a = 1;\nlet mut b: c;\nd = 1;\nclass e\n", ""),
+        ("a: b = 1;\nc\n: d;", "a c"),
+        ("fn a() {}\nstruct b {}\nconst c = 1;\n", "a b c"),
+        ("import\na;\nimport b as c;\npub\nd;", "a b c d"),
+    ] {
+        let (text, expected) = one;
+        let (raw, tokens) = (text.encode(), tokens_of(text));
+        let begins: list<int> = [];
+        let _ = parser_mod.parse_noting(0, text, diag_types.DiagnosticBag.new(), begins);
+        let found = declared.names_in(raw, tokens, units.layout_of(raw, tokens), begins, 0, len(tokens));
+        check_text(" ".join([name.name for name in found if name.is_item]), expected, f"the declarations in {repr(text)}");
+    }
+}
+
+# What the parser takes for a declaration has a name, also if the words alone do not say so.
+fn test_begun() {
+    for one in [
+        # After the mistake it goes on in the braces, as if nothing was open.
+        ("const a: b = {\n    1 2\n    fn c() {}\n}", "a", "a c"),
+        ("const a: b = {\n    1 2\n    c: int = 1\n}", "a", "a c"),
+        ("const a: b = {\n1 2\nc: int = 1\n}", "a", "a c"),
+        ("const a: b = {\n    1 2\n    struct c {}\n    import d as e\n}", "a", "a c d e"),
+        ("const a: b = {\n    1 2\n    fn c(d: int) {\n        let e = 1\n    }\n}", "a", "a c"),
+        ("def a(b: c\nd e\n )", "a e", "a e"),
+        ("fn a() {\n    let b = 1;\n}", "a", "a"),
+        ("fn a() {}\nlet b = 1;\nc(1);\n", "a b", "a b"),
+    ] {
+        let (text, said, parsed) = one;
+        check(text, said);
+        check_text(names_of(text, 0, True), parsed, f"what the parser says about {repr(text)}");
+    }
+}
+
+# Whether anything is declared, in braces or not.
+fn test_any() {
+    for one in ["fn a", "x { struct b", "import c", "x { pub d", "const e"] {
+        let tokens = tokens_of(one);
+        check_true(declared.is_any_in(tokens, 0, len(tokens)), f"there is one in {one}");
+    }
+    for one in ["fn", "a { b = 1; }", "import;", "pub {", "const if a {", "struct => {", ""] {
+        let tokens = tokens_of(one);
+        check_true(not declared.is_any_in(tokens, 0, len(tokens)), f"there is none in {repr(one)}");
+    }
+}
+
+fn test_builtin() {
+    for name in ["str", "print", "Result", "c_int", "i8", "Eq", "Self"] {
+        check_true(declared.is_builtin(name), f"{name} means something");
+    }
+    check_true(not declared.is_builtin("std") and not declared.is_builtin("main"), "these do not");
+}
+
+pub fn run() {
+    test_declarations();
+    test_members();
+    test_statements();
+    test_open();
+    test_lines();
+    test_after();
+    test_items();
+    test_begun();
+    test_any();
+    test_builtin();
+}

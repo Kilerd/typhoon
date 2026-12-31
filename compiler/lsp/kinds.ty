@@ -16,6 +16,25 @@ pub const STRUCT: int = 23;
 const NAMESPACE: int = 3;
 const CLASS: int = 5;
 
+# What can be written at a cursor, a `CompletionItemKind`.
+pub const ITEM_METHOD: int = 2;
+pub const ITEM_FUNCTION: int = 3;
+pub const ITEM_FIELD: int = 5;
+pub const ITEM_VARIABLE: int = 6;
+pub const ITEM_INTERFACE: int = 8;
+pub const ITEM_MODULE: int = 9;
+pub const ITEM_PROPERTY: int = 10;
+pub const ITEM_ENUM: int = 13;
+pub const ITEM_KEYWORD: int = 14;
+pub const ITEM_FOLDER: int = 19;
+pub const ITEM_ENUM_MEMBER: int = 20;
+pub const ITEM_CONSTANT: int = 21;
+pub const ITEM_STRUCT: int = 22;
+pub const ITEM_TYPE_PARAMETER: int = 25;
+
+const ITEM_CLASS: int = 7;
+const ITEM_VALUE: int = 12;
+
 # The kinds that a client says it knows. It knows those of the first version of the protocol
 # in any case, which are the ones up to 18, so that is what it gets for another one.
 pub struct Kinds {
@@ -43,5 +62,19 @@ impl Kinds {
             return ENUM;
         }
         return if kind == OBJECT { NAMESPACE } else { kind };
+    }
+
+    # What the client is told about a `kind` of name that can be written.
+    pub fn item(self, kind: int) -> int {
+        if kind in self.listed {
+            return kind;
+        }
+        if kind == ITEM_STRUCT or kind == ITEM_TYPE_PARAMETER {
+            return ITEM_CLASS;
+        }
+        if kind == ITEM_ENUM_MEMBER or kind == ITEM_CONSTANT {
+            return ITEM_VALUE;
+        }
+        return if kind == ITEM_FOLDER { ITEM_MODULE } else { kind };
     }
 }

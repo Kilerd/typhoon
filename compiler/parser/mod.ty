@@ -32,8 +32,21 @@ import parser.types;
 import parser.value_positions;
 
 pub fn parse_module(file_id: int, text: str, diags: diag_types.DiagnosticBag) -> Module {
+    return parse_noting(file_id, text, diags, None);
+}
+
+# The same, and puts the byte into `begins` at which each declaration begins, in the order of the
+# file, unless that is `None`. The parser may report one and make nothing of it, but it has taken it
+# for one.
+pub fn parse_noting(
+    file_id: int,
+    text: str,
+    diags: diag_types.DiagnosticBag,
+    begins: list<int> | None,
+) -> Module {
     let tokens = lexer_mod.tokenize(file_id, text, diags);
     let parser = Parser.new(file_id, tokens, diags);
+    parser.begins = begins;
     let imports_list: list<ImportDecl> = [];
     let items_list: list<Item> = [];
     while not parser.at_eof() {

@@ -1,7 +1,9 @@
 # Self-tests of the language server: requests that wait. Each has exactly one answer, whatever
 # comes in between, and nobody waits for ever.
 
+import lsp.completion.Completion;
 import lsp.json;
+import lsp.kinds.Kinds;
 import lsp.positions.Position;
 import lsp.protocol;
 import lsp.protocol.RequestId;
@@ -12,6 +14,7 @@ import lsp.tasks.TaskQueue;
 import lsp.tasks.TaskWork;
 import lsp.tasks.Turn;
 import lsp.tasks.Turns;
+import lsp.tests_completion.ask_completion;
 import lsp.tests_play.Play;
 import lsp.tests_play.body;
 import lsp.tests_play.importing;
@@ -27,6 +30,7 @@ import lsp.tests_support.finish;
 import lsp.tests_support.new_files;
 import lsp.tests_support.want;
 import lsp.tests_support.want_text;
+import lsp.work.NS_PER_MS;
 
 const EMPTY: str = "fn main() {}\n";
 
@@ -131,26 +135,26 @@ fn repeated(letter: str, count: int) -> str {
 fn test_queue() {
     let queue = TaskQueue.new();
     let out: list<str> = [];
-    queue.add(waiting(number(1)), None, out);
-    queue.add(waiting(RequestId.Text("1")), None, out);
+    queue.add(waiting(number(1)), None, out, 0);
+    queue.add(waiting(RequestId.Text("1")), None, out, 0);
     check_text(answers(out), "", "a number and a text are two names");
     # An `id` that waits comes before anything else that is wrong, and one that is too long
     # before what is asked for.
     let long = repeated("x", tasks.MAX_ID + 1);
-    queue.add(waiting(number(1)), "no", out);
-    queue.add(waiting(RequestId.Text("1")), None, out);
-    queue.add(waiting(RequestId.Text(long)), "no", out);
+    queue.add(waiting(number(1)), "no", out, 0);
+    queue.add(waiting(RequestId.Text("1")), None, out, 0);
+    queue.add(waiting(RequestId.Text(long)), "no", out, 0);
     check_true("more than 1000 bytes" in out[2], "why it is refused");
     check_text(answers(out), "1:-32600 t1:-32600 txxxxxxxxxx:-32803", "refused");
-    queue.add(waiting(RequestId.Text(long[:tasks.MAX_ID])), None, out);
+    queue.add(waiting(RequestId.Text(long[:tasks.MAX_ID])), None, out, 0);
     for i in range(2, tasks.MAX_TASKS - 1) {
-        queue.add(waiting(number(i)), None, out);
+        queue.add(waiting(number(i)), None, out, 0);
     }
     check_int(len(queue.items), tasks.MAX_TASKS, "all of them wait");
     check_text(answers(out), "", "nobody is answered yet");
-    queue.add(waiting(number(1)), "no", out);
-    queue.add(waiting(number(100)), "no", out);
-    queue.add(waiting(number(100)), None, out);
+    queue.add(waiting(number(1)), "no", out, 0);
+    queue.add(waiting(number(100)), "no", out, 0);
+    queue.add(waiting(number(100)), None, out, 0);
     check_true("no" in out[1] and "too many requests" in out[2], "what comes first");
     check_text(answers(out), "1:-32600 100:-32803 100:-32803", "there is no more room");
     # What a task had is given up, also by whoever still has it.
@@ -172,12 +176,78 @@ fn test_queue() {
     check_true(queue.is_empty(), "nobody waits any more");
 }
 
+# Whose turn it is, one after the other, as `q` for a completion and by its number for anything
+# else. A new completion comes with each of them, and the time goes by so many milliseconds,
+# beginning with `from_ms`.
+fn takes(queue: TaskQueue, count: int, ms: int, from_ms: int = 0) -> str {
+    let out: list<str> = [];
+    for i in range(count) {
+        let now = (from_ms + i * ms) * NS_PER_MS;
+        queue.items.append(completion(number(1000 + i)));
+        let at = queue.take(now);
+        if at is None {
+            return "nobody";
+        }
+        let task = queue.items[at];
+        match task.work {
+            TaskWork.Completion(_) => {
+                out.append("q");
+                queue.finish(at, "", []);
+            }
+            _ => { out.append(show_id(task.id)); }
+        }
+    }
+    return "".join(out);
+}
+
+fn completion(id: RequestId) -> Task {
+    let asked = TaskWork.Completion(Completion(listed=Kinds.new([])));
+    return Task.new(id, "file:///a.ty", Position(line=0, character=0), asked);
+}
+
+# However many completions there are, the first of the others goes on, and only that one.
+fn test_fairness() {
+    let queue = TaskQueue.new();
+    check_true(queue.take(0) is None, "nobody waits");
+    check_text(takes(queue, 6, 0), "qqqqqq", "completions alone");
+    queue.add(waiting(number(1)), None, [], 0);
+    queue.add(waiting(number(2)), None, [], 0);
+    check_text(takes(queue, 12, 0), "qqqq1qqqq1qq", "after four completions, and only the first one");
+    queue.finish(0, "", []);
+    check_text(show_id(queue.items[0].id), "2", "the next one");
+    check_text(takes(queue, 4, 0), "qq2q", "it goes on where the other one was");
+    queue.fail_all(0, "", []);
+    # Or after a second.
+    queue.add(waiting(number(3)), None, [], 0);
+    check_text(takes(queue, 9, 400), "qqq3qq3qq", "a step takes 400 ms");
+    check_text(takes(queue, 1, 0, 3399), "q", "one second after the last time, but for a millisecond");
+    check_text(takes(queue, 1, 0, 3400), "3", "exactly one second");
+    check_text(takes(queue, 2, 0, 3400), "qq", "and from there on");
+    queue.fail_all(0, "", []);
+    # It waits from when it came, and the next one from when this one is done.
+    let late = 5 * tasks.MAX_SLOW_MS;
+    queue.add(waiting(number(4)), None, [], late * NS_PER_MS);
+    check_text(takes(queue, 3, 0, late), "qqq", "nothing is left of the one before");
+    queue.add(waiting(number(7)), None, [], late * NS_PER_MS);
+    check_text(takes(queue, 2, 0, late), "q4", "another one changes nothing");
+    queue.fail_all(0, "", []);
+    queue.add(waiting(number(5)), None, [], 0);
+    check_int(if_none(queue.take(0)), 0, "nobody else is there");
+    queue.add(completion(number(6)), None, [], 0);
+    check_int(if_none(queue.take(0)), 1, "a completion comes first");
+    check_text(show_id(queue.items[1].id), "6", "though it came later");
+}
+
+fn if_none(at: int | None) -> int {
+    return if at is None { -1 } else { at };
+}
+
 # ---- Steps ----
 
 # A client asks about a keyword in `a.ty`, which takes one step more than any answer does.
 fn ask(play: Play, id: int) {
     let task = Task.new(number(id), play.uri("a.ty"), Position(line=0, character=0), work());
-    play.session.tasks.add(task, None, play.session.outbox);
+    play.session.tasks.add(task, None, play.session.outbox, 0);
 }
 
 # Does steps until nobody waits, and shows the answers and how many steps it took.
@@ -331,6 +401,30 @@ fn never_still(files: Files) -> Result<None, str> {
     return Ok(None);
 }
 
+# A search goes on while somebody types without end, and needs no more steps of its own.
+fn with_completions(files: Files) -> Result<None, str> {
+    let play = programs(files, 3)?;
+    let session = play.session;
+    ask(play, 1);
+    let mut own = 0;
+    let mut steps = 0;
+    while len(session.tasks.items) > 0 {
+        want(steps < 100, "a request that never ends")?;
+        if steps < 60 {
+            ask_completion(play, play.uri("a.ty"), 0, 100 + steps);
+        }
+        if session.step_task(0)[:10] != "completion" {
+            own += 1;
+        }
+        steps += 1;
+    }
+    let told = answers(session.outbox).split(" ");
+    want_text(f"{own}", "7", "steps of its own")?;
+    let place = [i for i in range(len(told)) if told[i] == "1:ok"];
+    want_text(f"{place[0]}", "28", "how many completions were answered before")?;
+    return want_text(f"{len(told)}", "61", "all answers");
+}
+
 # Everything that can happen to a request, in any order. Every one of them has one answer.
 fn any_order(files: Files, random: Random) -> Result<None, str> {
     let play = programs(files, 3)?;
@@ -344,7 +438,11 @@ fn any_order(files: Files, random: Random) -> Result<None, str> {
             0 | 1 | 2 | 3 => {
                 let id = random.below(40);
                 asked.append(f"{id}");
-                ask(play, id);
+                if random.below(2) == 0 {
+                    ask(play, id);
+                } else {
+                    ask_completion(play, uri, random.below(20), id, i);
+                }
             }
             4 => { session.tasks.cancel(number(random.below(40)), session.outbox); }
             5 => {
@@ -378,13 +476,15 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         3 => { return checked_meanwhile(files); }
         4 => { return changed_meanwhile(files); }
         5 => { return never_still(files); }
-        _ => { return any_order(files, Random(state=20270104 + test)); }
+        6 => { return with_completions(files); }
+        _ => { return any_order(files, Random(state=20270103 + test)); }
     }
 }
 
 pub fn run_lsp_task_self_test() {
     test_turns();
     test_queue();
+    test_fairness();
     let labels = [
         "a request while nothing is checked yet",
         "requests that are overtaken",
@@ -392,6 +492,7 @@ pub fn run_lsp_task_self_test() {
         "a check in between",
         "a file that changes in between",
         "files that change all the time",
+        "a request while somebody types",
         "requests in any order, 1",
         "requests in any order, 2",
         "requests in any order, 3",

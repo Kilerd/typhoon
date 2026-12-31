@@ -230,16 +230,22 @@ fn test_kinds() {
         kinds.MODULE, kinds.METHOD, kinds.FIELD, kinds.ENUM, kinds.INTERFACE, kinds.FUNCTION, kinds.CONSTANT,
         kinds.OBJECT, kinds.ENUM_MEMBER, kinds.STRUCT,
     ];
+    let items = [
+        kinds.ITEM_METHOD, kinds.ITEM_VARIABLE, kinds.ITEM_MODULE, kinds.ITEM_KEYWORD, kinds.ITEM_FOLDER,
+        kinds.ITEM_ENUM_MEMBER, kinds.ITEM_CONSTANT, kinds.ITEM_STRUCT, kinds.ITEM_TYPE_PARAMETER,
+    ];
     for sample in [
         # The first version of the protocol ends at 18.
-        ([1], "2 6 8 10 11 12 14 3 10 5"),
-        ([], "2 6 8 10 11 12 14 3 10 5"),
-        ([19, 22, 23], "2 6 8 10 11 12 14 19 22 23"),
-        ([22, 5], "2 6 8 10 11 12 14 3 22 5"),
+        ([1], "2 6 8 10 11 12 14 3 10 5", "2 6 9 14 9 12 12 7 7"),
+        ([], "2 6 8 10 11 12 14 3 10 5", "2 6 9 14 9 12 12 7 7"),
+        ([19, 22, 23], "2 6 8 10 11 12 14 19 22 23", "2 6 9 14 19 12 12 22 7"),
+        ([22, 5], "2 6 8 10 11 12 14 3 22 5", "2 6 9 14 9 12 12 22 7"),
+        ([20, 21, 25], "2 6 8 10 11 12 14 3 10 5", "2 6 9 14 9 20 21 7 25"),
     ] {
-        let (listed, expected) = sample;
+        let (listed, expected, for_items) = sample;
         let client = Kinds.new(listed);
         check_text(" ".join([f"{client.symbol(kind)}" for kind in known]), expected, f"kinds for {listed}");
+        check_text(" ".join([f"{client.item(kind)}" for kind in items]), for_items, f"items for {listed}");
     }
 }
 

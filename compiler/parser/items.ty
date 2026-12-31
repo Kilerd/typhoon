@@ -279,6 +279,7 @@ fn is_attr_target_after_pub(kind: TokenKind) -> bool {
 fn parse_attributed_item(p: Parser) -> Item | None {
     let start = p.span();
     let attrs = parse_item_attributes(p);
+    p.begin_decl();
     let is_pub = p.at(TokenKind.Pub) and is_attr_target_after_pub(p.peek_at(1));
     if is_pub {
         let _ = p.bump();

@@ -9,6 +9,7 @@ import diag.source_map.SourceMap;
 import lexer.cursor;
 import sema.query_hunt.Hunt;
 import sema.query_hunt.place;
+import sema.query_probe.Probe;
 
 pub enum SymbolKind {
     Local
@@ -176,6 +177,8 @@ pub struct QueryIndex {
     # The names to look for, if that is all that this index is for. `uses` stays empty then,
     # and all that is found goes in here.
     hunt: Hunt | None
+    # Whoever asks what one value has, if that is all that this index is for.
+    probe: Probe | None
     # Whether the checker has given up on a part of the program that is too much for it, and so
     # has not told all about that.
     is_cut: bool
@@ -193,6 +196,7 @@ impl QueryIndex {
             tables=no_tables(),
             builtins=None,
             hunt=None,
+            probe=None,
             is_cut=False,
         );
     }
@@ -201,6 +205,13 @@ impl QueryIndex {
     pub fn hunting(sources: SourceMap, files: set<int> | None, hunt: Hunt) -> Self {
         let index = QueryIndex.new(sources, files);
         index.hunt = hunt;
+        return index;
+    }
+
+    # An index that only tells `probe` what it asks.
+    pub fn probing(sources: SourceMap, probe: Probe) -> Self {
+        let index = QueryIndex.new(sources, set());
+        index.probe = probe;
         return index;
     }
 
@@ -239,6 +250,14 @@ impl QueryIndex {
         match self.recording {
             Recording.Off => { return False; }
             _ => { return True; }
+        }
+    }
+
+    # The checker takes types back that only a check needed.
+    pub fn forget_types(self) {
+        let probe = self.probe;
+        if probe is not None {
+            probe.forget_types();
         }
     }
 

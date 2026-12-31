@@ -1,0 +1,370 @@
+# Self-tests of what can be written at a cursor, `lsp.completion`, as a client is told.
+
+import lsp.completion.free_name;
+import lsp.tests_completion.alone;
+import lsp.tests_completion.told_in;
+import lsp.tests_play.Play;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+
+# Checks what there is in each source at the mark, after the declarations `before`.
+fn check_all(before: str, cases: list<tuple<str, str>>) {
+    let play = alone();
+    for one in cases {
+        let (marked, expected) = one;
+        let told = told_in(play, before + marked);
+        check_text(told.text(), expected, f"what is in {repr(marked)}, {told.said}");
+    }
+}
+
+fn shapes() -> str {
+    return "\n".join([
+            "struct S {\n    x: int = 1\n    y: str = \"\"\n}",
+            "impl S {",
+            "    fn m(self, a: int) -> int { return a; }",
+            "    fn make() -> S { return S(); }",
+            "}",
+            "union U {\n    One\n    Two(a: int, b: str)\n}",
+            "impl U { fn u(self) {} }",
+            "enum Pure {\n    P\n    Q\n}",
+            "impl Pure { fn first() -> Pure { return Pure.P; } }",
+            "enum Back: int {\n    P = 1\n}",
+            "struct Box<T> {\n    item: T\n}",
+            "impl<T> Box<T> {",
+            "    fn get(self) -> T { return self.item; }",
+            "    fn wrap(item: T) -> Box<T> { return Box(item=item); }",
+            "}",
+            "trait Named {",
+            "    fn name(self) -> str;",
+            "    fn other(self) -> int { return 1; }",
+            "}",
+            "impl Named for S { fn name(self) -> str { return \"s\"; } }",
+            "const C: str = \"c\";",
+            "extern c { fn abs(a: c_int) -> c_int; }",
+            "",
+        ]);
+}
+
+# What comes after the dot of something that has a name.
+fn test_left() {
+    check_all(shapes(), [
+            ("fn f(S: str) { S.up█ }", "byte_len encode endswith find join lower replace split startswith strip upper"),
+            ("fn f() { S.█ }", "make"),
+            ("fn f() { U.█ }", "One Two"),
+            ("fn f() { Pure.█ }", "P Q first from_name values"),
+            ("fn f() { Back.█ }", "P from_name from_value values"),
+            ("fn f() { Box.█ }", "wrap"),
+            ("fn f() { Box<int>.█ }", "wrap"),
+            ("fn f() { int.█ }", "parse"),
+            ("fn f() { float.█ }", "from_bits parse"),
+            ("fn f() { c.█ }", "abs"),
+            ("fn f() { C.█ }", "byte_len encode endswith find join lower replace split startswith strip upper"),
+            ("fn f<T>() { T.█ }", ""),
+            ("fn f(a: U) { match a { U.█ => {} } }", "One Two"),
+            ("fn f(a: Pure) { match a { Pure.█ => {} } }", "P Q"),
+            ("fn f(a: S.█) {}", ""),
+            ("fn f(a: int.█) {}", ""),
+            ("fn f(a: c.█) {}", ""),
+            ("fn f(a: nobody.█) {}", ""),
+            ("impl U { fn g(self) { Self.█ } }", "One Two"),
+            ("impl U {\n    fn g(self) { Self.█ }\n}", "One Two"),
+            ("impl S { fn g(self) { self.█ } }", "g m name other x y"),
+            ("trait Other { fn g(self) { self.█ } }", "g"),
+        ]);
+}
+
+# What comes with the language and has no source.
+fn test_native() {
+    let play = alone();
+    check_all("import std.fs;\nimport std.net;\nimport std.time;\nimport std.fs.read_text as read;\n", [
+            ("fn f() { time.█ }", "monotonic monotonic_ns time time_ns"),
+            ("fn f(a: time.█) {}", ""),
+            ("fn f(a: net.█) {}", "PollEvent Poller TcpListener TcpStream"),
+            ("fn f<T: net.█>(a: T) {}", ""),
+            ("fn f() { net.TcpStream.█ }", ""),
+            ("fn f() { fs.read_text.█ }", ""),
+            ("fn f() { fs.nothing.█ }", "…"),
+            # In a type there are no variables.
+            ("fn f(net: int) { let a: net.█ = 1; }", "PollEvent Poller TcpListener TcpStream"),
+        ]);
+    let told = told_in(play, "import std.fs.read_text as read;\nimport std.net.TcpStream as Stream;\nfn f() { █ }");
+    check_text(told.about("read"), "3 fn read(str) -> Result<str, std.io.IoError>", "a function without a source");
+    check_text(told.about("Stream"), "22 -", "a type without a source");
+}
+
+# What can stand on its own, in which order, and what is said about it.
+fn test_names() {
+    let play = alone();
+    let source = "\n".join([
+            "import std.fs;",
+            "import std.json.JsonWriter as Out;",
+            "import nowhere.lost;",
+            "fn first(a: int = 1) -> int { return a; }",
+            "impl S {",
+            "    fn f<T>(self, b: list<T>, a: int, _: int) {",
+            "        let z: str = \"\";",
+            "        let c = 1;",
+            "        let first = 2;",
+            "        for i in b { let gone = 1; }",
+            "        █",
+            "    }",
+            "}",
+            "",
+        ]);
+    let told = told_in(play, shapes() + source);
+    let builtin = "Result abs bool bytes chr dict eprint float hash int len list max min ord panic print range repr set";
+    let words = "Err False None Ok True break const continue for if let match not return while";
+    check_text(
+        told.text(),
+        f"a b c first self z T Back Box C Out Pure S U fs lost {builtin} sorted str tuple Self {words}".replace(
+            "Result abs",
+            "Result Self abs",
+        ).replace(" Self Err", " Err"),
+        "all names in a method",
+    );
+    let about = [
+        "a 6 int",
+        "b 6 list<T>",
+        "z 6 str",
+        "c 6 -",
+        "self 6 -",
+        "first 6 -",
+        "T 25 -",
+        "Back 13 enum Back: int",
+        "Box 22 struct Box<T>",
+        "C 21 str",
+        "S 22 struct S",
+        "U 13 union U",
+        "fs 9 std.fs",
+        "Out 22 struct JsonWriter",
+        "lost 9 nowhere.lost",
+        "int 22 fn int(value: T) -> int",
+        "len 3 fn len(value: T) -> int",
+        "Self 22 -",
+        "if 14 -",
+    ];
+    for line in about {
+        let name = line.split(" ")[0];
+        check_text(f"{name} {told.about(name)}", line, "what is said about it");
+    }
+    check_text(told.range, "45:8-45:8", "where it is written");
+    check_all("", [
+            # A type, and what can be known by a bound.
+            ("struct A {}\nfn g(a: █) {}\ntrait B {}", "A Result bool bytes c_ptr dict float int list set str tuple"),
+            ("struct A {}\nfn g<T: █>(a: T) {}\ntrait B {}", "B Add Div Eq FloorDiv Hash Mod Mul Neg Ord Repr Sub"),
+            ("struct A {}\nextern c { fn g(a: █) -> int; }", "A Result bool bytes c_int c_ptr c_str dict float int list set str tuple"),
+            ("struct A {}\nconst C: int = 1;\nfn g(a: A) { match a { █ => {} } }", "A Err False None Ok True"),
+            ("struct A {}\nfn g(a: int) { a █ }", "and else for if in is not or"),
+            ("struct A {}\nfn g() { const █ }", "build for if match"),
+            ("struct A {}\n█", "const enum extern fn impl import pub struct trait union"),
+            ("struct █", ""),
+            ("fn f() { \"█\"; }", ""),
+            ("fn f() { a.█\nb(); }", "…"),
+        ]);
+    # What the user is changing is shown as it was.
+    let changing = told_in(play, "fn g(a: li█st<int>, b: int) {}\nfn h() {}");
+    check_text(changing.range, "0:8-0:12", "the whole word");
+    let own = told_in(play, "fn other(a: int) {}\nfn g(a: int, b: in█t) -> int { return 1; }\nstruct A {}");
+    check_true(own.has("A") and not own.has("g"), "types only");
+    let default = told_in(play, "fn g(a: int = le█n) {}\nfn h() {}");
+    check_text(default.about("g"), "3 fn g(a: int = len)", "what is said with the word in it");
+    let new_ = told_in(play, "fn f(█: int) {}");
+    check_text(new_.text(), "", "a new name");
+    check_text(told_in(play, "fn f() { let (a, b█) = c; }").text(), "", "one more");
+}
+
+# A value has what can be used as the name is, whether it is the tree that tells or the source.
+fn test_usage() {
+    let before = "struct S {\n    x: int\n}\nimpl S { fn m(self) {} }\nfn t() -> tuple<int, int> { return (1, 2); }\n";
+    check_all(before, [
+            ("fn f(s: S) { s.█ }", "m x"),
+            ("fn f(s: S) { s.█.y = 1; }", "m x"),
+            ("fn f(s: S) { s.█(); }", "m"),
+            ("fn f(s: S) { (s.█)(); }", "m"),
+            ("fn f(s: S) { s.█ = 1; }", "x"),
+            ("fn f(s: S) { s.█ += 1; }", "x"),
+            ("fn f(s: S) { let mut y = 1; s.█, y = t(); }", "x"),
+            ("fn f(s: S) { s.\n█\n(1); }", "m x"),
+            # Something after it is broken.
+            ("fn f(s: S) { s.█(); let y = (", "m"),
+            ("fn f(s: S) { s.█ = 1; let y = (", "x"),
+            ("fn f(s: S) { s.█\n(1); let y = (", "m x"),
+            ("fn f(s: S) { (s.█)(); let y = (", "…"),
+            ("fn f(s: S) { s.█, y = 1, 2; let bad = (", "…"),
+            ("fn f(s: S) { (s.█, y) = t(); let bad = (", "…"),
+            ("fn f(s: S) { (a, (s.█, y)), z = t(); let bad = (", "…"),
+            ("fn f(s: S) { xs[0], s.█ = 1, 2; let bad = (", "…"),
+            ("fn f(s: S) { g(s.█, y); let bad = (", "m x"),
+            ("fn f(s: S) { g(s.█, y=1); let bad = (", "m x"),
+            ("fn f(s: S) { let t = (s.█, y); let bad = (", "m x"),
+            ("fn f(s: S) { let q = 3 > (s.█)(); let bad = (", "…"),
+            ("fn f(s: S) { let q = 9 >> (s.█)(); let bad = (", "…"),
+            ("fn f(s: S) { let q = a < (s.█)(); let bad = (", "…"),
+            ("fn f(s: S) { g<int>(s.█, y); let bad = (", "m x"),
+            ("fn f(s: S) { g<list<int>>(s.█, y); let bad = (", "m x"),
+            ("fn f(s: S) { let q = 3 > (s.█); let bad = (", "m x"),
+        ]);
+}
+
+# `source` with `marked` for the word `place`, and nothing for the others.
+fn with_mark(source: str, place: str, marked: str) -> str {
+    let mut text = source.replace(place, marked);
+    for other in ["ONE", "TWO", "THREE"] {
+        text = text.replace(other, "");
+    }
+    return text;
+}
+
+# What a value has, by its type.
+fn test_values() {
+    let play = alone();
+    let source = "\n".join([
+            "fn f(s: S, u: U, p: Pure, b: Back, i: Box<int>, n: S | None, l: list<int>, t: tuple<int, int>) {",
+            "    ONE",
+            "}",
+            "fn plain<T>(p: S, x: T) {",
+            "    let y = Box(item=x);",
+            "    TWO",
+            "}",
+            "fn bound<T: Named>(x: T) { THREE }",
+            "fn text() -> str { return \"\"; }",
+        ]);
+    let cases = [
+        ("s.", "m name other x y"),
+        ("s.m(1).", ""),
+        ("s.name().up", "byte_len encode endswith find join lower replace split startswith strip upper"),
+        ("u.", "u"),
+        ("p.", "name ordinal"),
+        ("b.", "name ordinal value"),
+        ("i.", "get item"),
+        ("n.", ""),
+        ("t.", ""),
+        ("l.", "append clear insert pop"),
+        ("[1, 2].", "append clear insert pop"),
+        ("text().spl", "byte_len encode endswith find join lower replace split startswith strip upper"),
+        ("f\"{i.@}\"", "get item"),
+        ("[a.@ for a in [s]]", "m name other x y"),
+        ("nobody.", "…"),
+        ("1 + s.", "m name other x y"),
+        ("s.m(s.@)", "m name other x y"),
+    ];
+    for one in cases {
+        let (written, expected) = one;
+        let marked = if "@" in written { written.replace("@", "█") } else { written + "█" };
+        let told = told_in(play, shapes() + with_mark(source, "ONE", marked));
+        check_text(told.text(), expected, f"what `{written}` has, {told.said}");
+    }
+    let generic = [("p.", "m name other x y"), ("x.", ""), ("y.", "get item")];
+    for one in generic {
+        let (written, expected) = one;
+        let told = told_in(play, shapes() + with_mark(source, "TWO", written + "█"));
+        check_text(told.text(), expected, f"what `{written}` has in a generic function, {told.said}");
+    }
+    let bound = shapes() + with_mark(source, "THREE", "x.█");
+    check_text(told_in(play, bound).text(), "name other", "what a bound says");
+    # What is said about it.
+    let told = told_in(play, shapes() + "fn f(s: S) { s.█ }\nfn g(i: Box<int>) { i.item; }");
+    check_text(told.about("x"), "5 int", "a field");
+    check_text(told.about("m"), "2 fn m(self, a: int) -> int", "a method");
+    let item = told_in(play, shapes() + "fn g(i: Box<int>) { i.█ }");
+    check_text(item.about("item"), "5 int", "a field of an instance");
+    check_text(item.about("get"), "2 fn get(self) -> T", "a method of an instance");
+    let property = told_in(play, shapes() + "fn g(p: Back) { p.█ }");
+    check_text(property.about("value"), "10 int", "a property");
+}
+
+fn fields(count: int) -> str {
+    return "\n".join([f"    f{1000 + i}: int" for i in range(count)]);
+}
+
+# No more than 200 names, and then those that go with what is written already.
+fn test_many() {
+    let play = alone();
+    let with_last = f"struct S {{\n{fields(200)}\n    zLast: int\n}}\nimpl S {{ fn m(self) {{}} }}\n";
+    let told = told_in(play, with_last + "fn f(s: S) { s.█ }");
+    check_text(f"{len(told.names)} {told.is_incomplete} {told.has('zLast')}", "200 True False", "more than 200");
+    let last = told_in(play, with_last + "fn f(s: S) { s.zLast█ }");
+    check_text(last.text(), "zLast …", "with all of its name");
+    let folded = told_in(play, with_last + "fn f(s: S) { s.zlas█t }");
+    check_text(folded.text(), "zLast …", "with small letters");
+    check_text(told_in(play, with_last + "fn f(s: S) { s.█(); }").text(), "m", "one method of 201 fields");
+    let less = f"struct S {{\n{fields(199)}\n    zLast: int\n}}\n";
+    let whole = told_in(play, less + "fn f(s: S) { s.█ }");
+    check_text(f"{len(whole.names)} {whole.is_incomplete} {whole.has('zLast')}", "200 False True", "just 200");
+    let functions = "\n".join([f"fn g{1000 + i}() {{}}" for i in range(300)]);
+    let many = told_in(play, functions + "\nfn f() { g12█ }");
+    check_text(f"{len(many.names)} {many.is_incomplete}", "138 True", "functions, by how their names begin");
+}
+
+# Something else in the program is wrong, so that it has to go before the checker is asked.
+fn test_broken() {
+    let before = "struct S {\n    x: int\n}\n";
+    check_all(before, [
+            # In another function, in a declaration, and between them.
+            ("fn g() { let = 1; }\nfn f(s: S) { s.█ }", "x …"),
+            ("fn g( { }\nfn f(s: S) { s.█ }", "x …"),
+            ("struct T { a b }\nfn f(s: S) { s.█ }", "x …"),
+            ("1 + 2;\nfn f(s: S) { s.█ }", "x …"),
+            ("import nowhere.b;\nimport nowhere.a;\nfn f(s: S) { s.█ }", "x …"),
+            ("fn f(s: S) { s.█ }\nfn g() {\n    if a {\n", "x …"),
+            # The names of what is gone mean nothing.
+            ("fn g( -> S { }\nfn f() { g().█ }", "…"),
+            ("fn g() -> S { let = 1; }\nfn f() { g().█ }", "x …"),
+            ("import nowhere.a;\nfn f(s: S) { s.█ }", "x …"),
+            # What is not about a value does not need any of that.
+            ("fn g() { let = 1; }\nunion U {\n    One\n}\nfn f() { U.█ }", "One"),
+            # The statement before is wrong, and so nobody knows what there is.
+            ("fn f(s: S) { let = 1; s.█ }", "…"),
+            # A comprehension that is not over yet says what the name is only after it.
+            ("fn f(a: str, xs: list<S>) { let b = [a.█ for a in xs", "…"),
+            ("fn f(a: str, xs: list<S>) { let b = [if c { 1 } else { a.█; 2 } for a in xs", "…"),
+            ("fn f(s: S, s2: str) { s.█ let = 1; }", "x"),
+        ]);
+    let play = alone();
+    let broken = "import std.fs as files;\nimpl Nobody {}\nfn f(value: = 1, b: int = le█n) {}";
+    let told = told_in(play, before + broken);
+    check_true(told.is_incomplete and told.has("S") and told.has("f"), "names without a scope");
+    check_true(told.has("while") and told.has("not") and not told.has("value"), "and those of the language");
+    check_true(not told.has("Nobody"), "an `impl` has no name");
+    check_text(told.about("files"), "9 std.fs", "a module");
+    check_text(f"{told.about('len')}, {told.about('int')}", "3 -, 22 -", "a function and a type");
+    check_text(told.about("f"), "3 fn f(value: = 1, b: int = len)", "the word as it is");
+    # To begin a statement where the next one goes on needs a `;` as well.
+    check_true(told_in(play, "fn f() {\n    let a = 1;\n    █\n    a.b();\n}").is_incomplete, "a new statement");
+    check_true(not told_in(play, "fn f() {\n    let a = 1;\n    x█\n    a.b();\n}").is_incomplete, "a word");
+}
+
+# What is said about a name has 200 bytes at most, with the mark that there is more.
+fn test_details() {
+    let play = alone();
+    for count in [199, 200, 201, 300] {
+        let path = "a." + "".join(["b" for _ in range(count - 2)]);
+        let told = told_in(play, f"import {path} as short;\nfn f() {{ sho█ }}");
+        let expected = if count <= 200 { path } else { path[:197] + "…" };
+        check_text(told.about("short"), f"9 {expected}", f"a path of {count} bytes");
+        check_true(expected.byte_len() == min(count, 200), "how long that is");
+    }
+}
+
+# The name that is put in must not be anybody's.
+fn test_name() {
+    let play = alone();
+    let taken = "struct S {\n    x: int\n    _lsp0: int\n    _lsp12: int\n}\n";
+    check_text(told_in(play, taken + "fn f(s: S) { s.█ }").text(), "_lsp0 _lsp12 x", "a name like the one put in");
+    check_text(free_name(["_lsp12 _lsp0 a_lsp3b", "_lsp2x"]), "_lsp4", "one that is free");
+    check_text(free_name(["_lsp"]), "_lsp0", "without a number");
+    check_text(free_name([" ".join([f"_lsp{i}" for i in range(20)])]), "_lsp20", "many of them");
+    check_text(free_name(["_lsp00 _lsp1234567890123"]), "_lsp2", "long numbers");
+}
+
+pub fn run() {
+    test_left();
+    test_native();
+    test_names();
+    test_usage();
+    test_values();
+    test_many();
+    test_broken();
+    test_details();
+    test_name();
+}

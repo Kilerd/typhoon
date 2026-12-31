@@ -1,0 +1,228 @@
+# What a value has: the fields, properties and methods that can stand after its `.`, for
+# somebody who is about to write one of them.
+#
+# Whoever asks puts a name there that nothing is called, and says where it is. The checker
+# tells what type the value is (`sema.query_probe_notes`), and then goes on as with any name
+# that is wrong. Code may be checked more than once, with another type each time: then only
+# counts what all of these types have.
+
+pub enum ProbeKind {
+    Field
+    Method
+    # What the members of an `enum` without data have, such as `name`.
+    Property
+}
+
+# What is done with the name, as far as the source says already.
+pub enum ProbeUse {
+    Read
+    Call
+    # Something is assigned to it.
+    Store
+}
+
+# The most names that anybody is shown at once.
+pub const MAX_SHOWN: int = 200;
+
+# The most members that are looked at for one question, those of all types together.
+pub const MAX_LOOKED: int = 1000000;
+
+pub struct Member {
+    name: str
+    kind: ProbeKind
+    # The name where it is declared, if a source has it.
+    at: tuple<int, int, int> | None
+    # What it is, if that is not to be read there: the type of a field or a property, or how
+    # something is declared that is built in.
+    detail: str | None
+}
+
+pub struct Probe {
+    # The name that stands for the one to be written.
+    at: tuple<int, int, int>
+    used: ProbeUse
+    # What was written of it.
+    prefix: str
+    # The types that the value was found to be. Each is only looked at once.
+    seen: set<int>
+    # What all of these have and can be used here, or `None` as long as there is no type.
+    found: dict<str, ProbeKind> | None
+    # Those of them to be shown, as long as there is only one type.
+    best: list<Member>
+    is_mixed: bool
+    # How many members may still be looked at.
+    room: int
+    # There were more, so nothing counts.
+    gave_up: bool
+    # The names of the methods of each type, by `Nominal.key()`, as far as the table of the
+    # checker was read. It has the types in no order.
+    methods: dict<tuple<int, int>, list<str>>
+    read: int
+}
+
+impl Probe {
+    pub fn new(at: tuple<int, int, int>, used: ProbeUse, prefix: str) -> Self {
+        return Probe(
+            at=at,
+            used=used,
+            prefix=prefix,
+            seen=set(),
+            found=None,
+            best=[],
+            is_mixed=False,
+            room=MAX_LOOKED,
+            gave_up=False,
+            methods={},
+            read=0,
+        );
+    }
+
+    # Whether something of this kind can be used as the name is.
+    pub fn takes(self, kind: ProbeKind) -> bool {
+        match self.used {
+            ProbeUse.Read => { return True; }
+            ProbeUse.Call => { return kind == ProbeKind.Method; }
+            ProbeUse.Store => { return kind == ProbeKind.Field; }
+        }
+    }
+
+    # Whether the type `ty` is still to be looked at.
+    pub fn begins(self, ty: int) -> bool {
+        if self.gave_up or ty in self.seen {
+            return False;
+        }
+        self.seen.add(ty);
+        return True;
+    }
+
+    # Another type has `members`, whose kinds these are. Returns whether it is the first one,
+    # whose `best` the caller has to choose.
+    pub fn add_type(self, members: dict<str, ProbeKind>) -> bool {
+        self.room -= len(members);
+        if self.room < 0 {
+            self.gave_up = True;
+            return False;
+        }
+        let known = self.found;
+        if known is None {
+            self.found = members;
+            return True;
+        }
+        self.is_mixed = True;
+        self.best = [];
+        for name in [name for name in known] {
+            if members.get(name) != known[name] {
+                let _ = known.pop(name);
+            }
+        }
+        return False;
+    }
+
+    # The checker takes types back, and will use their numbers for others.
+    pub fn forget_types(self) {
+        self.seen = set();
+        self.methods = {};
+        self.read = 0;
+    }
+
+    # The methods of the type `key`, where `order` are all that there are, each with its type.
+    pub fn methods_of(self, order: list<tuple<int, int, str>>, key: tuple<int, int>) -> list<str> {
+        while self.read < len(order) {
+            let (tag, id, name) = order[self.read];
+            self.read += 1;
+            if (tag, id) in self.methods {
+                self.methods[(tag, id)].append(name);
+            } else {
+                self.methods[(tag, id)] = [name];
+            }
+        }
+        return self.methods.get(key, []);
+    }
+
+    # Whether there is an answer.
+    pub fn is_told(self) -> bool {
+        return self.found is not None and not self.gave_up;
+    }
+
+    # How many members there are to choose from.
+    pub fn count(self) -> int {
+        let found = self.found;
+        return if found is None { 0 } else { len(found) };
+    }
+
+    # The members to be shown, by their names.
+    pub fn shown(self) -> list<Member> {
+        let found = self.found;
+        if found is None {
+            return [];
+        }
+        if not self.is_mixed {
+            return self.best;
+        }
+        let names = sorted(found.keys());
+        return [
+            Member(name=names[i], kind=found[names[i]], at=None, detail=None)
+            for i in choose(names, self.prefix)
+        ];
+    }
+}
+
+# What was written of a name, in the forms in which names are compared with it. It may be much
+# longer than all of them, so nothing is made of it for each name.
+struct Prefix {
+    text: str
+    # The same without capital letters.
+    lower: str
+    raw: bytes
+}
+
+impl Prefix {
+    # How well `name` goes with it: the less, the better, or -1 if it does not.
+    fn rank(self, name: str) -> int {
+        if name.startswith(self.text) {
+            return if name.byte_len() == self.text.byte_len() { 0 } else { 1 };
+        }
+        let other = name.lower();
+        if other.byte_len() < self.lower.byte_len() {
+            return -1;
+        }
+        if other.startswith(self.lower) {
+            return 2;
+        }
+        let mut at = 0;
+        for b in other.encode() {
+            if at < len(self.raw) and self.raw[at] == b {
+                at += 1;
+            }
+        }
+        return if at == len(self.raw) { 3 } else { -1 };
+    }
+}
+
+# The numbers of those of `names` that are shown, in their order: all if there are not too
+# many, and otherwise the ones that go best with `prefix`, and of these the first.
+pub fn choose(names: list<str>, prefix: str) -> list<int> {
+    if len(names) <= MAX_SHOWN {
+        return [i for i in range(len(names))];
+    }
+    let lower = prefix.lower();
+    let written = Prefix(text=prefix, lower=lower, raw=lower.encode());
+    let ranks: list<list<int>> = [[], [], [], []];
+    for i in range(len(names)) {
+        let found = written.rank(names[i]);
+        if found >= 0 {
+            if len(ranks[found]) < MAX_SHOWN {
+                ranks[found].append(i);
+            }
+        }
+    }
+    let chosen: list<int> = [];
+    for equal in ranks {
+        for i in equal {
+            if len(chosen) < MAX_SHOWN {
+                chosen.append(i);
+            }
+        }
+    }
+    return sorted(chosen);
+}

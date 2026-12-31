@@ -5,6 +5,7 @@
 # counts, and the client can try again. `null` is as good as nothing, and an empty list as
 # an empty object: there is only one empty table in Lua, and Neovim sends it as `[]`.
 
+import lsp.completion.Completion;
 import lsp.documents;
 import lsp.documents.Folder;
 import lsp.json.JsonValue;
@@ -28,6 +29,8 @@ pub struct Options {
     with_markdown: bool
     # How it takes the outline of a document.
     outline: Form
+    # How it takes what can be written at a cursor.
+    completion: Completion
     # Whether it asks first if a name can be another one.
     with_prepare: bool
     # Whether it can be told which version of a document an edit is for.
@@ -182,6 +185,11 @@ fn outline_form(symbols: Field) -> Result<Form, str> {
     return Ok(Form(is_nested=is_nested, kinds=Kinds.new(listed)));
 }
 
+fn completion_form(completion: Field) -> Result<Completion, str> {
+    let listed = completion.inner("completionItemKind").object()?.inner("valueSet").numbers()?;
+    return Ok(Completion(listed=Kinds.new(listed)));
+}
+
 pub fn read(params: JsonValue) -> Result<Options, str> {
     let all = Field(name="params", value=params);
     let capabilities = all.inner("capabilities").object()?;
@@ -189,6 +197,7 @@ pub fn read(params: JsonValue) -> Result<Options, str> {
     let publishing = features.inner("publishDiagnostics").object()?;
     let with_markdown = takes_markdown(features.inner("hover").object()?.inner("contentFormat"))?;
     let outline = outline_form(features.inner("documentSymbol").object()?)?;
+    let completion = completion_form(features.inner("completion").object()?)?;
     let with_prepare = features.inner("rename").object()?.inner("prepareSupport").flag()?;
     let workspace = capabilities.inner("workspace").object()?;
     let with_document_changes = workspace.inner("workspaceEdit").object()?.inner("documentChanges").flag()?;
@@ -222,6 +231,7 @@ pub fn read(params: JsonValue) -> Result<Options, str> {
         with_contents=with_contents,
         with_markdown=with_markdown,
         outline=outline,
+        completion=completion,
         with_prepare=with_prepare,
         with_document_changes=with_document_changes,
         notes=notes,

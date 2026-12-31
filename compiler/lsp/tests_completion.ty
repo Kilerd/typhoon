@@ -1,0 +1,161 @@
+# Asking a session what can be written at a cursor, in a self-test.
+
+import lsp.completion.Completion;
+import lsp.completion_tests_support.replaced;
+import lsp.completion_tests_support.split;
+import lsp.json;
+import lsp.json.JsonValue;
+import lsp.kinds.Kinds;
+import lsp.positions.LineIndex;
+import lsp.project.Project;
+import lsp.protocol.RequestId;
+import lsp.session.Session;
+import lsp.tasks.Task;
+import lsp.tasks.TaskWork;
+import lsp.tests_play.Play;
+import lsp.tests_play.array_of;
+import lsp.tests_play.int_at;
+import lsp.tests_play.text_at;
+import lsp.tests_support.Files;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+
+# Lets a request wait about the place `at` of a document, by its byte.
+pub fn ask_completion(play: Play, uri: str, at: int, id: int, now: int = 0) {
+    let position = LineIndex.new(play.session.docs.by_uri[uri].text.encode()).position(at);
+    let asked = TaskWork.Completion(Completion(listed=Kinds.new([19, 20, 21, 22, 25])));
+    let task = Task.new(RequestId.Num(id), uri, position, asked);
+    play.session.tasks.add(task, None, play.session.outbox, now);
+}
+
+# The answer to a request that takes one step, and what the log says about it.
+fn answer_in(session: Session) -> tuple<JsonValue, str> {
+    session.outbox.clear();
+    let done = session.step_task(0);
+    check_int(len(session.outbox), 1, "how many answers there are");
+    return (json.parse(session.outbox[0]).expect("an answer"), done);
+}
+
+pub struct Told {
+    # The names in their order, as `name:kind`.
+    names: list<str>
+    details: dict<str, str>
+    is_incomplete: bool
+    # Which text every one of them takes the place of.
+    range: str
+    said: str
+}
+
+impl Told {
+    # Only the names, and a `…` if the client is to ask again.
+    pub fn text(self) -> str {
+        let names = [name.split(":")[0] for name in self.names];
+        return " ".join(names + if_more(self.is_incomplete));
+    }
+
+    pub fn has(self, name: str) -> bool {
+        for found in self.names {
+            if found.split(":")[0] == name {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # `text`, which was asked about, when the client takes `name`.
+    pub fn applied(self, text: str, name: str) -> str {
+        return replaced(text, self.range, name);
+    }
+
+    # The kind and the detail of one name.
+    pub fn about(self, name: str) -> str {
+        for found in self.names {
+            let parts = found.split(":");
+            if parts[0] == name {
+                return f"{parts[1]} {self.details.get(name, '-')}";
+            }
+        }
+        return "nothing";
+    }
+}
+
+fn if_more(is_incomplete: bool) -> list<str> {
+    return if is_incomplete { ["…"] } else { [] };
+}
+
+# What an answer says. All of it has to fit together.
+fn read_answer(answer: JsonValue, said: str) -> Told {
+    let names: list<str> = [];
+    let details: dict<str, str> = {};
+    let mut range = "";
+    let items = array_of(answer, ["result", "items"]);
+    for i in range_of(items) {
+        let item = items[i];
+        let name = text_at(item, ["label"]);
+        names.append(f"{name}:{int_at(item, ['kind'])}");
+        check_text(text_at(item, ["textEdit", "newText"]), name, "what is written");
+        check_text(text_at(item, ["sortText"]), f"{10000 + i}"[1:], f"the place of {name}");
+        let detail = item.field("detail");
+        if detail is not None {
+            details[name] = text_at(item, ["detail"]);
+        }
+        let shown = show_range(item);
+        check_true(i == 0 or range == shown, "one place for all of them");
+        range = shown;
+    }
+    let mut is_incomplete = False;
+    let flag = answer.at(["result", "isIncomplete"]);
+    if flag is None {
+        check_true(False, f"an answer that is a list: {said}");
+    } else {
+        match flag {
+            JsonValue.Bool(set) => { is_incomplete = set; }
+            _ => { check_true(False, "a flag"); }
+        }
+    }
+    return Told(names=names, details=details, is_incomplete=is_incomplete, range=range, said=said);
+}
+
+fn range_of(items: list<JsonValue>) -> list<int> {
+    return [i for i in range(len(items))];
+}
+
+fn show_range(item: JsonValue) -> str {
+    let out: list<str> = [];
+    for side in ["start", "end"] {
+        let at = ["textEdit", "range", side];
+        out.append(int_at(item, at + ["line"]) + ":" + int_at(item, at + ["character"]));
+    }
+    return "-".join(out);
+}
+
+# What can be written at the byte `at` of the open document `uri`.
+pub fn told_at(play: Play, uri: str, at: int) -> Told {
+    ask_completion(play, uri, at, 1);
+    let (answer, said) = answer_in(play.session);
+    return read_answer(answer, said);
+}
+
+# What can be written at the mark in a document that is no file, and that imports nothing but
+# `std`.
+pub fn told_in(play: Play, marked: str) -> Told {
+    let (text, at) = split(marked);
+    let uri = "untitled:1";
+    play.session.change(uri, None, text, False, 0);
+    return told_at(play, uri, at);
+}
+
+# The same in the file `name`, which is open from then on.
+pub fn told_in_file(play: Play, name: str, marked: str) -> Told {
+    let (text, at) = split(marked);
+    play.session.change(play.uri(name), None, text, False, 0);
+    return told_at(play, play.uri(name), at);
+}
+
+# Somebody who has no files.
+pub fn alone() -> Play {
+    let session = Session.new([], Project(entries=[]), False, True);
+    session.files_changed(0);
+    return Play(files=Files(root="/"), session=session);
+}

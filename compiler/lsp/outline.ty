@@ -16,6 +16,8 @@ import ast.items.VariantDecl;
 import ast.items.VariantPayload;
 import ast.types.GenericParam;
 import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.TokenKind;
 import lsp.answer.Answer;
 import lsp.kinds;
 import lsp.kinds.Kinds;
@@ -31,8 +33,8 @@ pub struct Form {
 }
 
 # The most bytes that are shown of what a declaration is, with the mark that there is more.
-const MAX_DETAIL: int = 200;
-const MORE: str = "…";
+pub const MAX_DETAIL: int = 200;
+pub const MORE: str = "…";
 
 # The most bytes that are read for that. A constant can be as long as it likes.
 const MAX_READ: int = 2000;
@@ -107,15 +109,8 @@ impl Reader {
         );
     }
 
-    # The text from `start` to `end`, on one line, or the beginning of it.
     fn text(self, start: int, end: int) -> str {
-        let stop = source_text.char_start(self.raw, start, min(end, start + MAX_READ));
-        let line = source_text.on_one_line(self.raw, start, stop, None);
-        if stop == end and len(line) <= MAX_DETAIL {
-            return line.decode_lossy();
-        }
-        let cut = source_text.char_start(line, 0, MAX_DETAIL - MORE.byte_len());
-        return line[:cut].decode_lossy() + MORE;
+        return piece(self.raw, start, end, MAX_DETAIL);
     }
 
     fn detail(self, start: int, end: int) -> str {
@@ -143,13 +138,18 @@ impl Reader {
 
     # The type parameters after the name that ends at `start`, with their brackets.
     fn parameters(self, start: int, generics: list<GenericParam>, end: int) -> str {
+        return self.detail(start, self.after_parameters(start, generics, end));
+    }
+
+    # Where they are over, or `start` if there are none.
+    fn after_parameters(self, start: int, generics: list<GenericParam>, end: int) -> int {
         if len(generics) == 0 {
-            return "";
+            return start;
         }
         let last = generics[len(generics) - 1].span[2];
         let close = self.next(last, end, RIGHT_ANGLE);
         let is_closed = close < end and self.raw[close] == RIGHT_ANGLE;
-        return self.detail(start, if_closed(is_closed, close + 1, last));
+        return if_closed(is_closed, close + 1, last);
     }
 
     # A function or a method, with its signature: up to its body, or all there is of it.
@@ -281,6 +281,51 @@ impl Reader {
             }
         }
     }
+}
+
+# The text from `start` to `end`, on one line, or the beginning of it: `most` bytes at most, with
+# the mark that there is more.
+pub fn piece(raw: bytes, start: int, end: int, most: int) -> str {
+    let stop = source_text.char_start(raw, start, min(end, start + MAX_READ));
+    let line = source_text.on_one_line(raw, start, stop, None);
+    if stop == end and len(line) <= most {
+        return line.decode_lossy();
+    }
+    let cut = source_text.char_start(line, 0, most - MORE.byte_len());
+    return line[:cut].decode_lossy() + MORE;
+}
+
+# Where a `struct`, a `union` or an `enum` has its name, with the type parameters and what its
+# members are.
+pub fn head_of(raw: bytes, item: Item) -> tuple<int, int> {
+    let reader = Reader(raw=raw, with_details=True);
+    let at = item.name().span;
+    match item {
+        Item.Struct(decl) => { return (at[1], reader.after_parameters(at[2], decl.generics, decl.span[2])); }
+        Item.Enum(decl) => {
+            let backing = decl.backing;
+            if backing is not None {
+                return (at[1], backing.span[2]);
+            }
+            return (at[1], reader.after_parameters(at[2], decl.generics, decl.span[2]));
+        }
+        _ => { return (at[1], at[2]); }
+    }
+}
+
+# Where the signature is over of the function whose name begins at the byte `start`: before its
+# body, or before the `;`.
+pub fn signature_end(raw: bytes, start: int) -> int {
+    let stop = source_text.char_start(raw, start, min(len(raw), start + MAX_READ));
+    let tokens = lexer.tokenize(0, raw[start:stop].decode_lossy(), diag_types.DiagnosticBag.new());
+    for i in range(1, len(tokens)) {
+        match tokens[i].kind {
+            TokenKind.LBrace | TokenKind.Semi => { return start + tokens[i - 1].span[2]; }
+            _ => {}
+        }
+    }
+    # It is a long one, and will be cut.
+    return len(raw);
 }
 
 fn if_closed(is_closed: bool, close: int, other: int) -> int {

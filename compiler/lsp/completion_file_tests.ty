@@ -1,0 +1,405 @@
+# Self-tests of what can be written at a cursor in a program of several files, `lsp.completion`.
+
+import lsp.completion.Effort;
+import lsp.completion.Search;
+import lsp.completion_context.Cursor;
+import lsp.completion_mend as mending;
+import lsp.completion_mend.MAX_BYTES;
+import lsp.tests_completion.told_at;
+import lsp.tests_completion.told_in_file;
+import lsp.tests_play.Play;
+import lsp.tests_play.all_told;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import sema.query_probe.ProbeUse;
+
+const GEO: str = "pub struct P {\n    x: int\n    y: int\n}\nstruct Q {}\nimpl Q {\n    pub fn all() {}\n}\nimpl P {\n    pub fn new() -> P { return P(x=1, y=1); }\n    fn own() {}\n    pub fn a(self) {}\n    fn b(self) {}\n}\npub fn f() {}\nfn g() {}\npub trait T {}\npub const C: int = 1;\n";
+
+# What others can see of a module, and what it sees itself.
+fn visible(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    let play = start(files, ["main.ty"]);
+    let cases = [
+        ("fn main() { geo.█ }", "C P f"),
+        ("fn main() { geo.P.█ }", "new"),
+        ("fn main() { geo.P.new().█ }", "a x y"),
+        ("fn h(a: geo.█) {}\nfn main() {}", "P"),
+        ("fn h<A: geo.█>(a: A) {}\nfn main() {}", "T"),
+        ("fn h(p: geo.P) { p.█ }\nfn main() {}", "a x y"),
+        ("fn main() { geo.nobody.█ }", "…"),
+        ("fn main() { geo.Q.█ }", ""),
+        ("trait X {\n    fn m(self);\n}\nimpl X for geo.P { fn m(self) { Self.█ } }", "new"),
+    ];
+    for one in cases {
+        let (marked, expected) = one;
+        let told = told_in_file(play, "main.ty", f"import geo;\n{marked}");
+        want_text(told.text(), expected, f"what is in {repr(marked)}, {told.said}")?;
+    }
+    let own = GEO + "fn h(p: P) { █ }";
+    play.put("main.ty", 100, "import geo;\nfn main() {}\n");
+    let _ = play.told();
+    want_text(told_in_file(play, "geo.ty", own.replace("█", "p.█")).text(), "a b x y", "a value at home")?;
+    want_text(told_in_file(play, "geo.ty", own.replace("█", "P.█")).text(), "new own", "a type at home")?;
+    let item = told_in_file(play, "main.ty", "import geo.P;\nimport geo.f as other;\nfn main() { █ }");
+    want_text(item.about("P"), "22 struct P", "a type that is imported")?;
+    let ty = told_in_file(play, "main.ty", "import geo.f as other;\nimport geo.P;\nfn main() { let a: █ = 1; }");
+    want(ty.has("P") and not ty.has("other"), "only the types that are imported")?;
+    return want_text(item.about("other"), "3 fn f()", "a function under another name");
+}
+
+# Another module has the name that is put in, so it is another one that is put in.
+fn same_name(files: Files) -> Result<None, str> {
+    files.write("geo.ty", "pub struct Box<T> {\n    item: T\n}\nimpl<T> Box<T> {\n    pub fn _lsp0(self) {}\n}\n")?;
+    let play = start(files, ["main.ty"]);
+    let told = told_in_file(play, "main.ty", "import geo;\nfn f(b: geo.Box<int>) { b.█() }\nfn main() {}");
+    want_text(told.text(), "_lsp0", "what a box has")?;
+    return want_text(told.said, "completion, 2 loads, 1 parses, checked, 1 names, complete", "what it took");
+}
+
+# What is said about a method is read where it is in the program that was loaded last, which may be
+# another place than in the first one.
+fn loaded_again(files: Files) -> Result<None, str> {
+    # The name that is put in is a byte longer there.
+    let taken = " ".join([f"_lsp{i}" for i in range(10)]);
+    files.make([f"geo.ty = # {taken}", "a.ty = pub fn first(number: int) -> int { return number; }"])?;
+    files.write("b.ty", "pub struct S {}\nimpl S {\n    pub fn pong(self) {}\n}\n")?;
+    let play = start(files, ["main.ty"]);
+    let own = "struct S {}\nfn f(s: S) { s.█() }\nimpl S { fn ping(self, by: int = 1) {} }\nfn main() {}\n";
+    let longer = told_in_file(play, "main.ty", f"import geo;\n{own}");
+    want_text(longer.about("ping"), "2 fn ping(self, by: int = 1)", "after the cursor")?;
+    want_text(longer.said, "completion, 2 loads, 1 parses, checked, 1 names, complete", "what it took")?;
+    # Without the first `import` the other file comes earlier.
+    let other = told_in_file(play, "main.ty", "import a, extra;\nimport b;\nfn f(s: b.S) { s.█() }\nfn main() {}\n");
+    want_text(other.about("pong"), "2 fn pong(self)", "in another file")?;
+    want_text(f"{other.text()} {other.said[:19]}", "pong … completion, 2 loads", "what it took")?;
+    # Both at once.
+    let last = told_in_file(play, "main.ty", f"import a, extra;\nimport geo;\n{own}");
+    want_text(last.about("ping"), "2 fn ping(self, by: int = 1)", "after the cursor in another file")?;
+    return want_text(last.said, "completion, 3 loads, 1 parses, checked, 1 names, incomplete", "what both took");
+}
+
+# The program does not have the document any more, or cannot be read at all.
+fn alone_again(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    files.write("main.ty", "import geo;\nfn main() { geo.f(); }\n")?;
+    let play = start(files, ["main.ty"]);
+    play.put("geo.ty", 1, GEO);
+    let _ = play.told();
+    want(len(play.session.jobs.roots.values()[0].loaded) == 2, "the program has both files")?;
+    files.write("main.ty", "fn main() {}\n")?;
+    let marked = GEO + "fn h(p: P) { p.█ }";
+    let told = told_in_file(play, "geo.ty", marked);
+    want_text(told.text(), "a b x y", "what a value has in a file on its own")?;
+    want_text(told.said, "completion, 2 loads, 1 parses, checked, 4 names, complete", "what it took")?;
+    files.remove("main.ty")?;
+    return want_text(told_in_file(play, "geo.ty", marked).text(), "a b x y", "without the program");
+}
+
+# Nobody knows yet which program the document belongs to, so the answer does not last.
+fn too_early(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    let part = "import geo.P;\npub trait B {\n    fn m(self);\n}\nimpl B for P {\n    fn m(self) { self.█ }\n}\n";
+    files.write("part.ty", part.replace("█", ""))?;
+    files.write("more.ty", "import geo.P;\npub trait C {\n    fn n(self);\n}\nimpl C for P {\n    fn n(self) {}\n}\n")?;
+    files.write("main.ty", "import more;\nimport part;\nfn main() {}\n")?;
+    let play = start(files, ["main.ty"]);
+    want_text(told_in_file(play, "part.ty", part).text(), "a m x y …", "the file on its own")?;
+    want_text(told_in_file(play, "part.ty", "import █").text(), "geo main more std …", "what it can import")?;
+    let _ = play.told();
+    want_text(told_in_file(play, "part.ty", part).text(), "a m n x y", "the program")?;
+    want_text(told_in_file(play, "part.ty", "import █").text(), "geo main more std", "the same in the program")?;
+    # A file that no program has.
+    play.put("part.ty", 100, part.replace("self.█", ""));
+    play.put("none.ty", 1, "");
+    let _ = play.told();
+    want_text(told_in_file(play, "none.ty", part).text(), "a m x y", "a file that belongs to nothing")?;
+    # Now a program is to be checked once more, which may lead to that file, but not to what is none.
+    play.put("main.ty", 1, "import more;\nfn main() {}\n");
+    want_text(told_in_file(play, "none.ty", "fn f(a: str) { a.st█ }").text()[-1:], "…", "a program has changed")?;
+    let shape = "struct S {\n    x: int\n}\nfn f(s: S) { s.█ }\n";
+    play.session.open("untitled:1", 1, shape.replace("█", ""), False, 0);
+    let at = shape[:shape.find("█")].byte_len();
+    return want_text(told_at(play, "untitled:1", at).text(), "x", "a document that is no file");
+}
+
+# What is wrong elsewhere is taken out, as long as that does not take too often.
+fn wrong_elsewhere(files: Files) -> Result<None, str> {
+    let source = "struct S {\n    x: int\n}\nfn f(s: S) { s.█ }\nfn main() {}\n";
+    files.write("one.ty", "pub fn f() { let = 1; }\nimport nowhere;\n")?;
+    let play = start(files, ["main.ty"]);
+    let one = told_in_file(play, "main.ty", f"import one;\n{source}");
+    want_text(f"{one.text()} {one.said}", "x … completion, 2 loads, 1 parses, checked, 1 names, incomplete", "one")?;
+    # Each of these is only found when the one before was looked after: a name like the one that is
+    # put in, the body, and the header.
+    files.write("two.ty", "pub fn f( { let = 1; }\n# _lsp0\n")?;
+    let two = f"import two.f;\n{source}";
+    let slow = told_in_file(play, "main.ty", two);
+    want_text(f"{slow.text()} {slow.said[:19]}", "x … completion, 4 loads", "as often as it may be")?;
+    # It takes one more in a program that does not have the file any more.
+    files.write("over.ty", "import part;\nfn main() {}\n")?;
+    files.write("part.ty", "")?;
+    let other = start(files, ["over.ty"]);
+    other.put("part.ty", 1, "");
+    let _ = other.told();
+    want_text(told_in_file(other, "part.ty", two).text(), "x …", "in a program")?;
+    let _ = other.told();
+    files.write("over.ty", "fn main() {}\n")?;
+    let late = told_in_file(other, "part.ty", two);
+    want_text(f"{late.text()} {late.said[:19]}", "… completion, 4 loads", "once too often")?;
+    # Not a word about something else that has the same name.
+    let str_ = told_in_file(play, "main.ty", "import missing.f as str;\nfn main() { str(1).█ }");
+    want_text(str_.text(), "…", "a builtin name")?;
+    let text = told_in_file(play, "main.ty", "import missing.f as text;\nfn main() { text(1).█ }");
+    want_text(text.text(), "…", "no name")?;
+    for lost in [
+        "import std.time; import std.fs as str c;",
+        "import std.time; fn str(a b) {}",
+        "fn g() {\n x } fn str(a b) {}",
+        "str: int = 1;",
+        "str\n: int = 1;",
+        "let str = 1;",
+        "other, str: int = 1, 2;",
+        "fn a() {\nlet = 1; }\n fn str() {\nlet = 1; }\n  fn b() {\nlet = 1; }",
+    ] {
+        let told = told_in_file(play, "main.ty", f"{lost}\nfn main() {{ str(1).█ }}");
+        want_text(told.text(), "…", f"a builtin name in {repr(lost)}")?;
+    }
+    # A name that is lost and means nothing else, and the name of a method, are no reason to say nothing.
+    for lost in [
+        "size: int = 1;",
+        "size\n: int = 1;",
+        "impl S { fn len(self) { let = 1; } }",
+        "impl S { fn a(self) {} fn str(a b) {} } fn g() {}",
+        "fn a() {\nlet = 1; }\n fn size() {\nlet = 1; }\n  fn b() {\nlet = 1; }",
+    ] {
+        let told = told_in_file(play, "main.ty", f"{lost}\nstruct S {{ x: int }}\nfn main(s: S) {{ s.█ }}");
+        want_text(told.text(), "x …", f"what is there without {repr(lost)}")?;
+    }
+    # A file and a directory that are both the module.
+    files.make(["both.ty = pub fn x() {}", "both/x.ty = pub fn y() {}"])?;
+    let both = told_in_file(play, "main.ty", f"import both;\n{source}");
+    want_text(both.text(), "…", "something that cannot be taken out")?;
+    files.write("ring.ty", "import main;\npub fn y() {}\n")?;
+    let ring = told_in_file(play, "main.ty", f"import ring;\n{source}");
+    return want_text(ring.text(), "…", "two files that need each other");
+}
+
+# A declaration after the cursor that would go with what is left out there.
+fn wrong_after(files: Files) -> Result<None, str> {
+    let play = start(files, ["main.ty"]);
+    let after = told_in_file(play, "main.ty", "fn main() { let a = (str(1).█ } fn str(a: int) {}");
+    want_text(after.text(), "…", "a builtin name in the same line")?;
+    let below = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█\nstr: int = 1;\n");
+    want_text(below.text(), "…", "a builtin name in the next line")?;
+    for lost in [
+        "str: int = 1;",
+        "str\n: int = 1;",
+        "  g(1\n    str: int = 1;",
+        "  g(1\n    str: int;",
+        "  g(1\n    str\n: int;",
+        "  g(1\n    let str = 1;",
+        "other, str: int = 1, 2;",
+        "other, str\n: int = 1, 2;",
+    ] {
+        let told = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{lost}\n");
+        want_text(told.text(), "…", f"a builtin name in {repr(lost)}, after the cursor")?;
+        let other = lost.replace("str", "text");
+        let shown = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{other}\n");
+        # Nobody can use what these give.
+        let can_go = "let" in other or "other" in other;
+        want_text(f"{shown.has('lower')}", f"{can_go}", f"another name in {repr(other)}, after the cursor")?;
+    }
+    let none = told_in_file(play, "main.ty", "fn main() {\n    str(1).l█; }\nstr\n(2);\n");
+    want_text(f"{none.has('lower')}", "True", "a name that is not lost")?;
+    return Ok(None);
+}
+
+# What is in others, each of them with a mistake, and which name it has.
+fn wrong_inside(files: Files) -> Result<None, str> {
+    let play = start(files, ["main.ty"]);
+    for name in ["str", "size"] {
+        for last in [f"let {name} = 1;", f"{name}: int;", f"{name}\n: int;"] {
+            let lost = f"fn a() {{\nlet = 1; }}\ng(\n fn b() {{\nlet = 1; }}\n {last}\n)\n";
+            let told = told_in_file(play, "main.ty", f"{lost}fn main() {{ str(1).l█ }}");
+            want_text(f"{told.has('lower')} {told.is_incomplete}", f"{name == 'size'} True", f"with {repr(last)}")?;
+        }
+    }
+    # In a body that is closed it is none of the file, though a bracket of the header is not.
+    for name in ["len", "size"] {
+        for indent in ["", "    "] {
+            let function = f"fn a( {{\nprint(1);\n{indent}let {name} = 1;\n}}";
+            for text in [f"{function}\nfn main() {{ str(1).l█ }}", f"fn main() {{ str(1).l█ }}\n{function}"] {
+                let told = told_in_file(play, "main.ty", text);
+                want_text(f"{told.has('lower')} {told.is_incomplete}", "True True", f"with a variable in {repr(text)}")?;
+            }
+        }
+    }
+    # Behind so much of a comment that the declaration is not parsed as it is.
+    let mut filler = "# x";
+    while filler.byte_len() < MAX_BYTES {
+        filler += filler;
+    }
+    let large = told_in_file(play, "main.ty", f"fn main() {{\n    str(1).l█; }}\n{filler}\n  g(1\n    str: int = 1;\n");
+    return want_text(f"{large.text()} {large.said}", "… completion, 0 loads, 0 parses, not checked, 0 names, incomplete", "too large");
+}
+
+# Nothing that the session has is another one afterwards.
+fn untouched(files: Files) -> Result<None, str> {
+    files.write("geo.ty", "pub fn f() { let = 1; }\n")?;
+    files.write("other.ty", "import geo;\nfn main() { geo.f(); }\n")?;
+    let play = start(files, ["main.ty", "other.ty"]);
+    let source = "import geo;\nimport gone;\nstruct S {\n    x: int\n}\nfn f(s: S) { s. }\nfn main() { let = 1; }\n";
+    play.put("main.ty", 1, source);
+    play.put("geo.ty", 1, "pub fn f() { let = 2; }\n");
+    let before = all_told(play);
+    let session = play.session;
+    let texts = [f"{id} {session.docs.texts[id]}" for id in sorted(session.docs.texts.keys())];
+    let count = session.jobs.revision;
+    let main = session.docs.by_uri[play.uri("main.ty")];
+    let revision = main.revision;
+    for at in range(main.text.byte_len()) {
+        let _ = told_at(play, play.uri("main.ty"), at);
+    }
+    want(len(session.outbox) == 1, "nobody is told anything but the answer")?;
+    let after = [f"{id} {session.docs.texts[id]}" for id in sorted(session.docs.texts.keys())];
+    want_text("\n".join(after), "\n".join(texts), "the open files")?;
+    want(main.text == source and main.revision == revision and session.jobs.revision == count, "the document")?;
+    want(session.jobs.is_idle() and session.suspect_since is None, "nothing is to be checked")?;
+    session.files_changed(0);
+    want("nowhere" in all_told(play) or "gone" in before, "there is something wrong")?;
+    return want_text(all_told(play), before, "what is wrong afterwards");
+}
+
+# The text that counts is the one that was asked about, also if the file is open twice.
+fn two_windows(files: Files) -> Result<None, str> {
+    files.make(["real/a.ty = fn main() {}", "link.ty -> real/a.ty"])?;
+    let play = start(files, []);
+    let own = "struct S {\n    here: int\n}\nfn f(s: S) { s.█ }\n";
+    let told = told_in_file(play, "real/a.ty", own);
+    want_text(told.text(), "here", "the first one")?;
+    play.put("link.ty", 1, "struct S {\n    there: int\n}\n");
+    let at = own[:own.find("█")].byte_len();
+    return want_text(told_at(play, play.uri("real/a.ty"), at).text(), "here", "though the other one counts");
+}
+
+# Which text of a file counts, and where it is looked for.
+fn right_text(files: Files) -> Result<None, str> {
+    files.make(["geo.ty = pub fn old() {}", "in/geo.ty = pub fn near() {}", "in/deep/a.ty = x", "main.ty = x", "real.ty = x"])?;
+    let play = start(files, ["main.ty"]);
+    play.put("geo.ty", 1, "pub fn new() {}\n");
+    want_text(told_in_file(play, "main.ty", "import geo;\nfn main() { geo.█ }").text(), "new", "the text in the editor")?;
+    # Nobody has looked yet from where it imports.
+    let deep = told_in_file(start(files, []), "in/deep/a.ty", "import geo;\nfn f() { geo.█ }");
+    want_text(deep.text(), "near", "from the next directory that has it")?;
+    # The document is what it was when it was opened, wherever the link leads now.
+    files.make(["link.ty -> real.ty", "other.ty = fn wrong() {}"])?;
+    let marked = "struct S {\n    x: int\n}\nfn f(s: S) { s.█ }\n";
+    let single = start(files, []);
+    want_text(told_in_file(single, "link.ty", marked).text(), "x", "behind a link")?;
+    files.remove("link.ty")?;
+    files.link("link.ty", "other.ty")?;
+    let at = marked[:marked.find("█")].byte_len();
+    return want_text(told_at(single, single.uri("link.ty"), at).text(), "x", "behind the link to another file");
+}
+
+# What is wrong is where it is, also if the file has two names, or if that is as far from the start
+# as the cursor in its own file.
+fn many_errors(files: Files) -> Result<None, str> {
+    let wrong = "".join([" let = 1;" for _ in range(50)]);
+    files.make([f"one.ty = pub fn f() {{{wrong} }}", "link.ty -> one.ty", "two.ty = import one;\nimport nowhere;"])?;
+    let play = start(files, ["main.ty"]);
+    let marked = "import one;\nimport link;\nimport two;\nstruct S {\n    x: int\n}\nfn f(s: S) { s.█ }\nfn main() {}\n";
+    return want_text(told_in_file(play, "main.ty", marked).text(), "x …", "with errors in three files");
+}
+
+# A file that is not open is another one when it is read again.
+fn between(files: Files) -> Result<None, str> {
+    files.write("one.ty", "pub fn f() { let = 1; }\n")?;
+    let play = start(files, ["main.ty"]);
+    let source = "import one;\nstruct S {\n    x: int\n}\nfn f(s: S) { s. }\nfn main() {}\n";
+    play.put("main.ty", 1, source);
+    let session = play.session;
+    for is_changed in [False, True] {
+        let cursor = Cursor.new(source, source.find(". }") + 1, "_lsp0");
+        if cursor is None { return Err("no cursor"); }
+        let mended = mending.mend(cursor);
+        if mended is None { return Err("no tree"); }
+        let (document, root) = (session.docs.by_uri[play.uri("main.ty")], session.jobs.all()[0].stand_in());
+        let search = Search.new(session.world(), document, root, mended, cursor.name, "", Effort.new());
+        let loaded = search.begin();
+        if loaded is None { return Err("no program"); }
+        want(loaded.disk.reads == 1, "what is open is not read")?;
+        if is_changed { files.write("one.ty", "pub fn g() { let = 1; }\n")?; }
+        let probe = search.members(loaded, ProbeUse.Read);
+        want((probe is None) == is_changed, f"whether anything is said after a change: {is_changed}")?;
+    }
+    return Ok(None);
+}
+
+# What comes with the language.
+fn std(files: Files) -> Result<None, str> {
+    let play = start(files, ["main.ty"]);
+    let cases = [
+        ("import std.fs;\nfn main() { fs.read_t█ }", "read_text", "3 fn read_text(str) -> Result<str, std.io.IoError>"),
+        ("import std.json;\nfn main() { json.JsonWriter.█ }", "new", "3 fn new() -> Self"),
+        ("import std.json;\nfn main() { json.JsonWriter.new().█ }", "null", "2 fn null(self)"),
+        ("import std.process;\nfn main() { process.command(\"a\").█ }", "args", "2 fn args(list<str>) -> std.process.Command"),
+        ("import std.time;\nfn main() { █ }", "time", "9 std.time"),
+    ];
+    for one in cases {
+        let (marked, name, about) = one;
+        let told = told_in_file(play, "main.ty", marked);
+        want_text(told.about(name), about, f"`{name}` in {repr(marked)}, {told.said}")?;
+        want(not told.is_incomplete, "all of it")?;
+    }
+    let uri = "typhoon-std:///std/json.ty";
+    play.session.open(uri, 1, "fn f() {  }", False, 0);
+    let told = told_at(play, uri, 9);
+    return want_text(f"{told.text()}{told.said}", "completion, 0 loads, 0 parses, not checked, 0 names, complete", "std");
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return visible(files); }
+        1 => { return same_name(files); }
+        2 => { return alone_again(files); }
+        3 => { return wrong_elsewhere(files); }
+        4 => { return untouched(files); }
+        5 => { return two_windows(files); }
+        6 => { return too_early(files); }
+        7 => { return right_text(files); }
+        8 => { return many_errors(files); }
+        9 => { return between(files); }
+        10 => { return loaded_again(files); }
+        11 => { return wrong_inside(files); }
+        12 => { return wrong_after(files); }
+        _ => { return std(files); }
+    }
+}
+
+pub fn run() {
+    let labels = [
+        "what others can see",
+        "a name that is taken",
+        "a document that no program has",
+        "something wrong elsewhere",
+        "a session that is asked",
+        "a file in two windows",
+        "a program that nobody has looked at yet",
+        "the texts of a program",
+        "errors in several files",
+        "a file that is changed while it is read",
+        "a program that is loaded again",
+        "declarations that are in others",
+        "declarations after the cursor",
+        "the standard library",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}

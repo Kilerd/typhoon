@@ -1,0 +1,368 @@
+# Self-tests of what is taken out of a file for the checker, `lsp.completion_blank`.
+
+import std.env;
+
+import diag.source_map.SourceMap;
+import diag.types.DiagnosticBag;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import lsp.completion_blank.Blanks;
+import lsp.completion_blank.STRIDE;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import parser.mod as parser_mod;
+import stdsrc.mod.StdSources;
+
+# `text` with a `~` for each byte that is gone in `rest`. Nothing may move.
+fn compared(text: str, rest: str) -> str {
+    let (raw, left) = (text.encode(), rest.encode());
+    check_int(len(left), len(raw), "how long it is");
+    let out = raw[:];
+    for at in range(len(raw)) {
+        if left[at] != raw[at] {
+            check_int(left[at], 0x20, "what is there instead");
+            out[at] = 0x7E;
+        }
+    }
+    return out.decode_lossy();
+}
+
+# Takes out what is wrong in `text` until there is nothing, and shows what every time leaves. No
+# byte is taken out twice at once, and what is wrong is found without a search.
+fn cleaned(text: str, keep: int) -> str {
+    let blanks = Blanks.new();
+    let steps: list<str> = [];
+    let mut now = text;
+    for _ in range(5) {
+        let diags = DiagnosticBag.new();
+        let files = SourceProvider.memory(MemoryProvider.from_entries([("main.ty", now)]));
+        let std_sources = StdSources.production();
+        let loaded = loader_mod.load_with_std_sources(files, "main.ty", std_sources, SourceMap.new(), diags);
+        let modules = loaded.expect("the only file");
+        if not diags.has_errors() {
+            return " => ".join(steps).replace("\n", "/");
+        }
+        let wrong = [diag for diag in diags.items if diag.is_error()];
+        let (looked, sought) = (blanks.looked, blanks.sought);
+        let rest = blanks.clean(now, modules[len(modules) - 1].module, wrong, keep);
+        check_true(blanks.looked - looked <= now.byte_len(), f"each byte once in {repr(text)}");
+        check_true(blanks.sought - sought <= (STRIDE + 1) * len(wrong) + now.byte_len(), f"each mistake once in {repr(text)}");
+        if rest is None {
+            steps.append("nothing");
+            return " => ".join(steps).replace("\n", "/");
+        }
+        steps.append(compared(text, rest));
+        now = rest;
+    }
+    return "for ever";
+}
+
+fn check(text: str, expected: str) {
+    check_text(cleaned(text, -1), expected, f"what is left of {repr(text)}");
+}
+
+fn test_functions() {
+    # First the body, and then all of it.
+    check("fn a() { let = 1; }\nfn b() {}", "fn a() { ~~~ ~ ~~ }/fn b() {}");
+    check("fn a() {\n    let = 1;\n    let = 2;\n}\n", "fn a() {/    ~~~ ~ ~~/    ~~~ ~ ~~/}/");
+    check("fn a( { x }\nfn b() {}", "fn a( { ~ }/fn b() {} => ~~ ~~ ~ ~ ~/fn b() {}");
+    check("fn a(\nfn b() {}", "~~ ~~/fn b() {}");
+    check("fn a() {\nfn b() {}", "~~ ~~~ ~/fn b() {}");
+    check("fn a() {}\nfn b() {\n    c(;\n", "fn a() {}/~~ ~~~ ~/    ~~~/");
+    check("  fn a() {\nfn b() {}", "  ~~ ~~~ ~/fn b() {}");
+    # There is no word that could go.
+    check("$", "nothing");
+    # What is wrong further on is only looked at when that is gone.
+    check("fn a() {\nfn b() { let; }", "~~ ~~~ ~/fn b() { let; } => ~~ ~~~ ~/fn b() { ~~~~ }");
+    check("struct A {\nfn b() {}\nfn c() {}", "~~~~~~ ~ ~/fn b() {}/fn c() {}");
+    # A method, whose block stays.
+    check(
+        "impl A {\n    fn a(self) { let = 1; }\n    fn b(self) {}\n}\nstruct A {}",
+        "impl A {/    fn a(self) { ~~~ ~ ~~ }/    fn b(self) {}/}/struct A {}",
+    );
+    check(
+        "impl A {\n    fn a(self { }\n    fn b(self) {}\n}\nstruct A {}",
+        "impl A {/    ~~ ~~~~~~ ~ ~/    fn b(self) {}/}/struct A {}",
+    );
+}
+
+fn test_others() {
+    check("struct A {\n    a b\n}\nfn b() {}", "~~~~~~ ~ ~/    ~ ~/~/fn b() {}");
+    check("const A: int = ;\nfn b() {}", "~~~~~ ~~ ~~~ ~ ~/fn b() {}");
+    check("1 + 2;\nfn b() {}\n3;\n4;\nfn c() {}\n", "~ ~ ~~/fn b() {}/~~/~~/fn c() {}/");
+    # Before all others, whatever is wrong with the last one, and after them.
+    check("1 + 2;\nfn b() {", "~ ~ ~~/~~ ~~~ ~");
+    check("fn b() {}\n1 + 2;\n", "fn b() {}/~ ~ ~~/");
+    check("pub", "~~~");
+    check("@derive(Eq)\nfn b() {", "@derive(Eq)/~~ ~~~ ~ => ~~~~~~~~~~~/~~ ~~~ ~");
+    check("import a.b;\nfn b() {}", "~~~~~~ ~~~~/fn b() {}");
+    check("import a.b as c ;  import std.fs;\n", "~~~~~~ ~~~ ~~ ~ ~  import std.fs;/");
+    check("import a.b\nfn b() {}", "~~~~~~ ~~~/fn b() {}");
+    check("import std.nothing;\n", "");
+    # What is taken out keeps its lines, and what is before it.
+    check("# ü\nfn a() {\n    \"ü\" let;\r\n}\n", "# ü/fn a() {/    ~~~~ ~~~~\r/}/");
+}
+
+# What must not go.
+fn test_refused() {
+    check("import a.str;\nfn b() {}", "nothing");
+    check("import main;\nfn b() {}", "nothing");
+    check("import a.b as len;\nfn b() {}", "nothing");
+    check("import a.len\nfn b() {}", "nothing");
+    check("import std.fs as str c;\nfn b() {}", "nothing");
+    check("import std.fs as other c;\nfn b() {}", "~~~~~~ ~~~~~~ ~~ ~~~~~ ~~/fn b() {}");
+    check("import a.b as other;\nfn b() {}", "~~~~~~ ~~~ ~~ ~~~~~~/fn b() {}");
+    check("import a.b as Eq;\nfn b() {}", "nothing");
+    check("import a.len.b as other;\nfn b() {}", "~~~~~~ ~~~~~~~ ~~ ~~~~~~/fn b() {}");
+    check("struct list {\n    a b\n}\n", "nothing");
+    check("fn print(a b) {}\n", "nothing");
+    # That name is still there when only the body goes, or in a method.
+    check("fn print() { let = 1; }\n", "fn print() { ~~~ ~ ~~ }/");
+    check("impl A {\n    fn len(self { }\n}\nstruct A {}", "impl A {/    ~~ ~~~~~~~~ ~ ~/}/struct A {}");
+    # It may be anywhere in what goes, and not only where a line begins.
+    check("import std.time; import std.fs as str c;\nfn b() {}", "nothing");
+    check("import std.time; import std.fs as other c;\nfn b() {}", "import std.time; ~~~~~~ ~~~~~~ ~~ ~~~~~ ~~/fn b() {}");
+    check("import std.time; fn len(a b) {}\nfn b() {}", "nothing");
+    check("import std.time; pub const list = 1; 2;\nfn b() {}", "nothing");
+    check("import std.time; pub list(a b);\nfn b() {}", "nothing");
+    check("import std.time; fn other(a b) { len(a); }\nfn b() {}", "import std.time; ~~ ~~~~~~~ ~~ ~ ~~~~~~~ ~/fn b() {}");
+    check("@derive(Eq) struct list { a b }\nfn b() {}", "nothing");
+    check("fn a() {\n x } fn len() { let = 1;\n}\nfn b() {}", "nothing");
+    check("fn a() {\n x } fn other() { let = 1;\n}\nfn b() {}", "fn a() {/ ~ ~ ~~ ~~~~~~~ ~ ~~~ ~ ~~/}/fn b() {}");
+    # In a block it is no name of the file, as long as the block is not over.
+    check("impl A {\n    fn len(a b) {}\n    fn c() {}\n}\nstruct A {}", "impl A {/    ~~ ~~~~~ ~~ ~~/    fn c() {}/}/struct A {}");
+    check("impl A {\n    fn c() {\n    } }\n    fn len(a b) {}\nstruct A {}", "nothing");
+    check("impl A {\n    fn c() {\n    } }\n    fn other(a b) {}\nstruct A {}", "impl A {/    fn c() {/    } }/    ~~ ~~~~~~~ ~~ ~~/struct A {}");
+    # If each brace has its other one, these say what is in a block, and otherwise it is how far right it is.
+    check("impl A {\nfn len(a b) {}\n}\nstruct A {}", "impl A {/~~ ~~~~~ ~~ ~~/}/struct A {}");
+    check("impl A {\nfn len(a b) {}\nstruct A {}", "nothing");
+    # Methods in the line of the block are none of the file either, but what is after the block is.
+    check("impl A { fn len(self) { let = 1; } }\nstruct A {}", "~~~~ ~ ~ ~~ ~~~~~~~~~ ~ ~~~ ~ ~~ ~ ~/struct A {}");
+    check("impl A { fn b(self) {} pub fn len(self c) {} }\nstruct A {}", "~~~~ ~ ~ ~~ ~~~~~~~ ~~ ~~~ ~~ ~~~~~~~~ ~~ ~~ ~/struct A {}");
+    check("impl A { fn b(self) {} } fn len(a b) {}\nstruct A {}", "nothing");
+    check("impl A { fn b(self) {} } fn other(a b) {}\nstruct A {}", "impl A { fn b(self) {} } ~~ ~~~~~~~ ~~ ~~/struct A {}");
+    check("impl len {\n    a b\n}\nstruct A {}", "~~~~ ~~~ ~/    ~ ~/~/struct A {}");
+    # In whichever of the pieces it is.
+    check("fn a(b c) {}\nfn b() {}\nfn len(d e) {}\n", "nothing");
+    check("fn a(b c) {}\nfn b() {}\nfn other(d e) {}\nfn len() {}\n", "~~ ~~~ ~~ ~~/fn b() {}/~~ ~~~~~~~ ~~ ~~/fn len() {}/");
+    let text = "fn a() { let = 1; }\nfn b() { c(; }\n";
+    check_text(cleaned(text, 9), "nothing", "what is asked about is in there");
+    check_text(cleaned(text, 8), "fn a() { ~~~ ~ ~~ }/fn b() { ~~~ }/", "it is before that");
+    check_text(cleaned(text, 17), "fn a() { ~~~ ~ ~~ }/fn b() { ~~~ }/", "it is after that");
+    check_text(cleaned(text, 16), "nothing", "it is the last of it");
+}
+
+# What lacks its keyword, or has a wrong one, gives something a name, too, whether the parser makes
+# anything of it or not.
+fn test_unusual() {
+    for text in [
+        "NAME: int = 1;",
+        "NAME: int;",
+        "NAME\n: int = 1;",
+        "NAME = 1;",
+        "other, NAME = 1, 2;",
+        "other, NAME: int = 1, 2;",
+        "NAME, other: int;",
+        "other, NAME\n: int = 1, 2;",
+        "(other, NAME): int = 1;",
+        "other, int NAME = 1;",
+        "let NAME = 1;",
+        "let (other, mut NAME) = (1, 2);",
+        "class NAME {}",
+        "def NAME(x):\n    return x",
+        "from other import NAME;",
+        "1 + 2; NAME: int = 1;",
+        "fn a() {\n    x }\nNAME: int = 1;",
+        "fn a() {\n    x }\nlet NAME = (;",
+        "fn a() {\n    x;\nNAME: int = 1;",
+        "const A: int = (\nNAME: int = 1;",
+        "class A { NAME: int = 1 }\nNAME: int = 1;",
+    ] {
+        let gone = cleaned(text.replace("NAME", "repr") + "\nfn b() {}", -1);
+        check_true(gone.endswith("nothing"), f"{repr(text)} is not taken out: {gone}");
+        let other = cleaned(text.replace("NAME", "size") + "\nfn b() {}", -1);
+        check_true(other.endswith("/fn b() {}"), f"with a name that nobody has, {repr(text)} is: {other}");
+    }
+    # These give nothing that name.
+    for text in [
+        "repr(1);",
+        "size(repr=1);",
+        "size(repr: int);",
+        "size(other, repr: int);",
+        "class A:\n    repr = 1",
+        "def a(x):\n    repr = x\n    return repr",
+        "a = {\n    repr: 1,\n}",
+        "fn a(x: int) { repr = 1; let = 2; }",
+        "fn a(\n    repr: int,\n    b c,\n) {}",
+        "struct A { repr: int, b c }",
+    ] {
+        let gone = cleaned(text + "\nfn b() {}", -1);
+        check_true(gone.endswith("/fn b() {}"), f"{repr(text)} can be taken out: {gone}");
+    }
+}
+
+# Functions with a mistake, each of which begins one space further right than the one before, so
+# that all that comes is in it, and `more` in the last one.
+fn nested(names: list<str>, more: str) -> str {
+    let parts: list<str> = [];
+    let mut before = "";
+    for i in range(len(names)) {
+        let rest = if i == len(names) - 1 { more } else { "" };
+        parts.append(f"{before}fn {names[i]}() {{\n{rest}let = 1; }}\n");
+        before += " ";
+    }
+    return "".join(parts);
+}
+
+# What was looked at to take out what is wrong in `text` once.
+fn blanks_of(text: str) -> Blanks {
+    let diags = DiagnosticBag.new();
+    let module = parser_mod.parse_module(0, text, diags);
+    let blanks = Blanks.new();
+    let rest = blanks.clean(text, module, [diag for diag in diags.items if diag.is_error()], -1);
+    check_true(rest is not None, "it can be taken out");
+    return blanks;
+}
+
+# Whatever goes with something else is not looked at again, however many are in each other.
+fn test_nested() {
+    check(nested(["a", "b", "c"], ""), "fn a() {/~~~ ~ ~~ ~/ ~~ ~~~ ~/~~~ ~ ~~ ~/  ~~ ~~~ ~/~~~ ~ ~~ }/");
+    check(nested(["a", "len", "c"], ""), "nothing");
+    check(nested(["a", "b", "len"], ""), "nothing");
+    # That name is still there.
+    check(nested(["len", "b"], ""), "fn len() {/~~~ ~ ~~ ~/ ~~ ~~~ ~/~~~ ~ ~~ }/");
+    check(nested(["a", "b"], "  import std.fs as len;\n"), "fn a() {/~~~ ~ ~~ ~/ ~~ ~~~ ~/  ~~~~~~ ~~~~~~ ~~ ~~~~/~~~ ~ ~~ }/");
+    # Only a line further right than the innermost of them is in one.
+    check(nested(["a", "b"], "") + " let len = 1;\n", "nothing");
+    check(nested(["a", "b"], "") + "  let size = 1;\n", "~~ ~~~ ~/~~~ ~ ~~ ~/ ~~ ~~~ ~/~~~ ~ ~~ ~/  ~~~ ~~~~ ~ ~~/");
+    # The whole of the second one goes, and the body of the first one, which ends before its `}`.
+    check("fn a() {\nlet = 1; }\n struct b {\nc d }\n", "fn a() {/~~~ ~ ~~ ~/ ~~~~~~ ~ ~/~ ~ ~/ => ~~ ~~~ ~/~~~ ~ ~~ ~/ ~~~~~~ ~ ~/~ ~ ~/");
+    # Both pieces begin with the same word, and the error in the string is the first one. The larger
+    # piece goes, whichever comes last.
+    check("fn a() {\n  struct b {\n  }\n  \"\\q\";\n}\n", "fn a() {/  ~~~~~~ ~ ~/  ~/  ~~~~~/}/");
+    let count = if env.get("TYPHOON_GC_STRESS") is None { 100 } else { 10 };
+    let names = [f"w{i}" for i in range(count)];
+    for more in ["", "".join([f"    x({i});\n" for i in range(20 * count)])] {
+        let text = nested(names, more);
+        let (looked, size) = (blanks_of(text).looked, text.byte_len());
+        check_true(looked > size // 2 and looked <= size, f"{looked} bytes of {size}");
+        # The same with a declaration that goes as a whole.
+        let other = text + " struct Other {\na b }\n";
+        check_true(blanks_of(other).looked <= other.byte_len(), "not more than once either");
+    }
+}
+
+# Pieces that begin in others and go on behind them, and pieces with nothing in between.
+fn test_pieces() {
+    # The body of the function, the whole structure behind it, and the `import` in both of them.
+    let apart = "".join([" " for _ in range(1024)]);
+    let text = f"fn a() {{\nlet = 1; }}\n struct b {{\nc: int }} import{apart}gone; fn g() {{}}\n";
+    check(
+        text,
+        f"fn a() {{/~~~ ~ ~~ ~/ ~~~~~~ ~ ~/~~ ~~~ ~ ~~~~~~{apart}~~~~~ ~~ ~~~ ~~/ => ~~ ~~~ ~/~~~ ~ ~~ ~/ ~~~~~~ ~ ~/~~ ~~~ ~ ~~~~~~{apart}~~~~~ ~~ ~~~ ~~/",
+    );
+    check(text.replace("gone", "str"), "nothing");
+    check(text.replace("fn g", "fn str"), "nothing");
+    # What is between two of them goes as well.
+    check("fn a(b c) {}\n# d\nfn e(f g) {}\nfn h() {}\n", "~~ ~~~ ~~ ~~/~ ~/~~ ~~~ ~~ ~~/fn h() {}/");
+    check("fn a(b c) {}\n# d\nfn h() {}\n# d\nfn e(f g) {}\n", "~~ ~~~ ~~ ~~/# d/fn h() {}/# d/~~ ~~~ ~~ ~~/");
+    check("import gone;\nimport lost;\nfn h() {}\n", "~~~~~~ ~~~~~/~~~~~~ ~~~~~/fn h() {}/");
+}
+
+# A declaration has a name wherever it is, whatever goes around it.
+fn test_names_in_pieces() {
+    for text in [
+        "fn a() {\nlet = 1; }\ng(\n fn b() {\nlet = 1; }\n let NAME = 1;\n)",
+        "fn a() {\nlet = 1; }\ng(\n fn b() {\nlet = 1; }\n NAME: int;\n)",
+        "fn a() {\nlet = 1; }\ng(\n fn b() {\nlet = 1; }\n NAME\n: int;\n)",
+        "fn a() {\nlet = 1; }\ng([\n fn b() {\nlet = 1; }\n const NAME = 1;\n])",
+        "fn a() {\nlet = 1; }\n  g(1\n    NAME: int;",
+        "fn a() {\nlet = 1; }\n  g(1\n    let NAME = 1;",
+    ] {
+        check_text(cleaned(text.replace("NAME", "str") + "\nfn main() {}", -1), "nothing", f"with a name of the language in {repr(text)}");
+        let other = cleaned(text.replace("NAME", "size") + "\nfn main() {}", -1);
+        check_true(other.endswith("/fn main() {}"), f"with another name in {repr(text)}: {other}");
+    }
+}
+
+# An `import` that leads nowhere is gone through once, however often that is said.
+fn test_same_import() {
+    let text = "import gone.a.b.c.d.e;\nfn a() {}\n";
+    let diags = DiagnosticBag.new();
+    let files = SourceProvider.memory(MemoryProvider.from_entries([("main.ty", text)]));
+    let loaded = loader_mod.load_with_std_sources(files, "main.ty", StdSources.production(), SourceMap.new(), diags);
+    let modules = loaded.expect("the only file");
+    let module = modules[len(modules) - 1].module;
+    let mut wrong = [diag for diag in diags.items if diag.is_error()];
+    check_int(len(wrong), 1, "mistakes in an import");
+    for expected in [13, 14, 16] {
+        let blanks = Blanks.new();
+        let rest = blanks.clean(text, module, wrong, -1);
+        check_true(rest is not None, "the import can go");
+        check_int(blanks.sought, expected, f"words for {len(wrong)} mistakes in an import");
+        wrong = wrong + wrong;
+    }
+}
+
+# What is in the body of a function is no name of the file, however much its header lacks and
+# however far left the lines of the body begin.
+fn test_broken_headers() {
+    for name in ["len", "size"] {
+        for one in [f"let {name} = 1;", f"    let {name} = 1;"] {
+            for head in ["fn a( {", "fn a(b: int, {", "fn a<T( {"] {
+                let text = f"{head}\nprint(1);\n{one}\n}}\nfn main() {{}}";
+                let gone = cleaned(text, -1);
+                check_true(gone.endswith("/fn main() {}"), f"{repr(text)} can be taken out: {gone}");
+            }
+            # Behind the body, and in one that is not over, it is one.
+            for text in [
+                f"fn a( {{\nprint(1);\n}}\n{one}\nfn main() {{}}",
+                f"fn a( {{\nprint(1);\n{one}\nfn main() {{}}",
+            ] {
+                let gone = cleaned(text, -1);
+                check_true(gone.endswith("nothing") == (name == "len"), f"{repr(text)}: {gone}");
+            }
+        }
+        # And so it is where the parser begins a declaration, in braces or not.
+        let text = f"const a: int = {{\n1 2\n{name}: int = 1\n}}\nfn main() {{}}";
+        let gone = cleaned(text, -1);
+        check_true(gone.endswith("nothing") == (name == "len"), f"{repr(text)}: {gone}");
+    }
+}
+
+# Finding one mistake costs the same however many there are in the file, and however many words.
+fn test_dense() {
+    # The seventh word of the first piece of the file.
+    check_int(blanks_of("fn a() { let = 1; }\n").sought, 7, "words for one mistake");
+    let few = if env.get("TYPHOON_GC_STRESS") is None { 160 } else { 4 };
+    for line in ["let = 1;\n", "let = 1; ", ";;;;let=1;;;;;;\n"] {
+        let costs: list<int> = [];
+        for count in [few, 16 * few] {
+            let text = "fn a() {\n" + "".join([line for _ in range(count)]) + "}\n";
+            let diags = DiagnosticBag.new();
+            let _ = parser_mod.parse_module(0, text, diags);
+            check_true(diags.len() >= count, f"a mistake for each {repr(line)}");
+            let blanks = blanks_of(text);
+            check_true(blanks.sought <= (STRIDE + 1) * diags.len(), f"{blanks.sought} words for {diags.len()} mistakes");
+            check_true(blanks.looked <= text.byte_len(), "each byte once");
+            costs.append(blanks.sought);
+        }
+        # 16 times as many, and a tenth more for where the first line begins.
+        check_true(10 * costs[1] <= 11 * 16 * costs[0], f"{costs[1]} words instead of {costs[0]}, for {repr(line)}");
+    }
+}
+
+pub fn run() {
+    test_functions();
+    test_others();
+    test_refused();
+    test_unusual();
+    test_nested();
+    test_pieces();
+    test_names_in_pieces();
+    test_broken_headers();
+    test_same_import();
+    test_dense();
+}

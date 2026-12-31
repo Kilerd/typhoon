@@ -1,0 +1,74 @@
+# What the self-tests of completion share: sources with a mark where the cursor is.
+
+import lsp.completion_context.Cursor;
+import lsp.tests_support.check_true;
+
+pub const MARK: str = "█";
+
+# What stands for the name at the cursor.
+pub const NAME: str = "_lsp0";
+
+# The source without the mark, and at which byte that was.
+pub fn split(marked: str) -> tuple<str, int> {
+    let at = marked.find(MARK);
+    check_true(at >= 0, f"a mark in {repr(marked)}");
+    return (marked.replace(MARK, ""), marked[:at].byte_len());
+}
+
+pub fn cursor_in(marked: str) -> Cursor | None {
+    let (text, at) = split(marked);
+    return Cursor.new(text, at, NAME);
+}
+
+# The byte of `text` that a client means by the UTF-16 unit `unit` of the line `line`, or -1 if a
+# character does not begin there. The server is not asked how it counts.
+fn byte_at(text: str, line: int, unit: int) -> int {
+    let raw = text.encode();
+    let mut at = 0;
+    for _ in range(line) {
+        while at < len(raw) and not ends_line(raw[at]) {
+            at += 1;
+        }
+        if raw[at:at + 2] == b"\r\n" {
+            at += 1;
+        }
+        at += 1;
+    }
+    let mut left = unit;
+    while left > 0 {
+        if at >= len(raw) or ends_line(raw[at]) {
+            return -1;
+        }
+        # A character of four bytes has two units.
+        left -= 1;
+        if raw[at] >= 0xF0 {
+            left -= 1;
+        }
+        at += 1;
+        while at < len(raw) and (raw[at] & 0xC0) == 0x80 {
+            at += 1;
+        }
+    }
+    return if left == 0 and at <= len(raw) { at } else { -1 };
+}
+
+fn ends_line(b: int) -> bool {
+    return b == 0x0A or b == 0x0D;
+}
+
+# `text` with `name` in place of the range `place`, which is written as `1:2-1:5`.
+pub fn replaced(text: str, place: str, name: str) -> str {
+    let ends = [
+        [int.parse(number).expect("a number") for number in side.split(":")]
+        for side in place.split("-")
+    ];
+    let (start, end) = (byte_at(text, ends[0][0], ends[0][1]), byte_at(text, ends[1][0], ends[1][1]));
+    check_true(0 <= start and start <= end, f"{place} is a range");
+    let raw = text.encode();
+    return raw[:start].decode_lossy() + name + raw[end:].decode_lossy();
+}
+
+# `text` on one line, with the mark for the name.
+pub fn shown(text: str) -> str {
+    return text.replace(NAME, MARK).replace("\n", "/");
+}

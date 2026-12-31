@@ -1,5 +1,5 @@
 //! Native primitives behind the `typhoon fmt` subcommand (RFC-0017 §4.8), and
-//! one for the language server that goes the same way.
+//! two for the language server that go the same way.
 //!
 //! Symbols use the `typhoon_fmt_*` prefix (`typhoon_lsp_*` for the language
 //! server) rather than the usual `ty_*` since user-level `extern` blocks are
@@ -48,6 +48,8 @@
 //!   and the rename, which this guard cannot prevent.
 //! * `typhoon_lsp_probe_write`: `"W:<dev>:<ino>"` / `"R:"` / `"L:"` / `"N:"` /
 //!   `"E:<reason>"`, see there.
+//! * `typhoon_lsp_read_at_most`: what `typhoon_fmt_read_nofollow` replies, or
+//!   `"B:"` for a file that is too long.
 
 // `libc::stat::st_dev`/`st_ino` already are `u64` on Linux glibc but `i32`/`u64`
 // (and various other widths) on macOS and other Unixes. One `as u64` cast
@@ -420,28 +422,50 @@ fn read_all(fd: libc::c_int) -> Result<Vec<u8>, libc::c_int> {
     read_all_with_hook(fd, "")
 }
 
-/// `typhoon_fmt_read_nofollow(path: c_str) -> c_str` — returns the file identity
-/// (so `replace_file` can require it match on the final verification) and
-/// then the file content: `"OK:<dev>:<ino>:<mode>\n<contents>"`.
+/// Reads `fd` until EOF, but `most` bytes at most, and asks for no byte more than that:
+/// the file offset stays where the last of them ends. In between a test may change the file.
+pub(super) fn read_capped(fd: libc::c_int, most: usize) -> Result<Vec<u8>, libc::c_int> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    while buf.len() < most {
+        let step = tmp.len().min(most - buf.len());
+        // SAFETY: `fd` is open and `tmp` has `step` writable bytes.
+        let n = unsafe { libc::read(fd, tmp.as_mut_ptr().cast(), step) };
+        if n < 0 {
+            let e = crate::errno::get();
+            if e == libc::EINTR {
+                continue;
+            }
+            return Err(e);
+        }
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n as usize]);
+        replace::fire("after_capped_chunk");
+    }
+    Ok(buf)
+}
+
+/// Opens the regular file at `path` for reading, with no symbolic link followed, or returns
+/// the reply that says why not.
 ///
 /// # Safety
 ///
 /// `path` must be NUL-terminated or null.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8 {
-    ty_rt_flush_stdout();
+unsafe fn open_to_read(path: *const u8) -> Result<(RawFdGuard, libc::stat), *const u8> {
     if path.is_null() {
-        return err_reason("empty path");
+        return Err(err_reason("empty path"));
     }
     // SAFETY: Caller guarantees `path` is NUL-terminated.
     let bytes = unsafe { CStr::from_ptr(path.cast()) }.to_bytes();
     if bytes.is_empty() {
-        return err_reason("empty path");
+        return Err(err_reason("empty path"));
     }
     let (parent_fd, base) = match open_parent_and_base(bytes) {
         Ok(p) => p,
-        Err(libc::ELOOP) => return err_reason("symlink"),
-        Err(errno) => return err_tag(errno),
+        Err(libc::ELOOP) => return Err(err_reason("symlink")),
+        Err(errno) => return Err(err_tag(errno)),
     };
     // SAFETY: both arguments to `openat` are valid. `O_NONBLOCK` prevents
     // a FIFO/socket/device named via a regular path from blocking on open.
@@ -455,19 +479,14 @@ pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8
     if fd < 0 {
         let e = crate::errno::get();
         if e == libc::ELOOP {
-            return err_reason("symlink");
+            return Err(err_reason("symlink"));
         }
-        return err_tag(e);
+        return Err(err_tag(e));
     }
     let fd_guard = RawFdGuard(fd);
-    // SAFETY: zero-init stat buffer is valid.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `fd_guard.0` is open and `st` is writable.
-    if unsafe { libc::fstat(fd_guard.0, &mut st) } != 0 {
-        return err_tag(crate::errno::get());
-    }
+    let st = fstat_dir(fd_guard.0).map_err(err_tag)?;
     if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
-        return err_reason("not a regular file");
+        return Err(err_reason("not a regular file"));
     }
     // `O_NONBLOCK` is only needed for the `open` race; clear it now so
     // short reads from an ordinary file don't surface as `EAGAIN`.
@@ -477,14 +496,16 @@ pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8
         // SAFETY: as above.
         let _ = unsafe { libc::fcntl(fd_guard.0, libc::F_SETFL, fl & !libc::O_NONBLOCK) };
     }
-    let buf = match read_all(fd_guard.0) {
-        Ok(b) => b,
-        Err(e) => return err_tag(e),
-    };
+    Ok((fd_guard, st))
+}
+
+/// The reply for the file `st` with all of its text in `buf`:
+/// `"OK:<dev>:<ino>:<mode>\n<contents>"`, or why that is no text.
+fn text_reply(st: &libc::stat, buf: &[u8]) -> *const u8 {
     if buf.contains(&0) {
         return err_reason("contains NUL");
     }
-    if std::str::from_utf8(&buf).is_err() {
+    if std::str::from_utf8(buf).is_err() {
         return err_reason("invalid UTF-8");
     }
     let dev = st.st_dev as u64;
@@ -493,8 +514,61 @@ pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8
     let header = format!("OK:{dev}:{ino}:{mode}\n");
     let mut out = Vec::with_capacity(header.len() + buf.len());
     out.extend_from_slice(header.as_bytes());
-    out.extend_from_slice(&buf);
+    out.extend_from_slice(buf);
     alloc_c_str(&out)
+}
+
+/// `typhoon_fmt_read_nofollow(path: c_str) -> c_str` — returns the file identity
+/// (so `replace_file` can require it match on the final verification) and
+/// then the file content: `"OK:<dev>:<ino>:<mode>\n<contents>"`.
+///
+/// # Safety
+///
+/// `path` must be NUL-terminated or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8 {
+    ty_rt_flush_stdout();
+    // SAFETY: the caller guarantees the same about `path`.
+    let (fd, st) = match unsafe { open_to_read(path) } {
+        Ok(opened) => opened,
+        Err(reply) => return reply,
+    };
+    match read_all(fd.0) {
+        Ok(buf) => text_reply(&st, &buf),
+        Err(e) => err_tag(e),
+    }
+}
+
+/// `typhoon_fmt_read_nofollow` for a file of at most `limit` bytes. Of a longer one it reads
+/// one byte more than that, whatever its size is said to be, and replies `"B:"`, also when
+/// there is a NUL in it or no UTF-8. A negative `limit` is an error, and nothing is opened.
+///
+/// # Safety
+///
+/// `path` must be NUL-terminated or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn typhoon_lsp_read_at_most(
+    path: *const u8,
+    limit: libc::c_int,
+) -> *const u8 {
+    let most = match usize::try_from(limit) {
+        Ok(limit) => limit.checked_add(1),
+        Err(_) => None,
+    };
+    let Some(most) = most else {
+        return err_reason("the limit is out of range");
+    };
+    // SAFETY: the caller guarantees the same about `path`.
+    let (fd, st) = match unsafe { open_to_read(path) } {
+        Ok(opened) => opened,
+        Err(reply) => return reply,
+    };
+    match read_capped(fd.0, most) {
+        // The last character may be cut, so what is in it says nothing.
+        Ok(buf) if buf.len() == most => alloc_c_str(b"B:"),
+        Ok(buf) => text_reply(&st, &buf),
+        Err(e) => err_tag(e),
+    }
 }
 
 /// What [`typhoon_lsp_probe_write`] replies to an `errno`.

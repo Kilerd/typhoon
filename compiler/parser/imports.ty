@@ -176,6 +176,7 @@ fn report_pub_before_attr(p: Parser, start: tuple<int, int, int>) -> Item | None
 
 impl ImportParse for Parser {
     fn parse_top_decl(self) -> TopDecl | None {
+        self.begin_decl();
         match self.peek_kind() {
             TokenKind.Import => {
                 let imp = parse_import_decl(self);

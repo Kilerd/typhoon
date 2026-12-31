@@ -8,6 +8,7 @@ import lsp.analysis.Outcome;
 import lsp.answer;
 import lsp.answer.Answer;
 import lsp.answers.AnswerBook;
+import lsp.completion.Completion;
 import lsp.definition;
 import lsp.definition.Location;
 import lsp.documents.Document;
@@ -327,13 +328,21 @@ impl Session {
 
     # ---- Tasks ----
 
-    # Does the next step of the first task, and says what it was.
+    # Does the next step of the task whose turn it is, and says what it was.
     pub fn step_task(self, now: int) -> str {
-        let task = self.tasks.items[0];
+        let at = self.tasks.take(now);
+        if at is None {
+            return "nothing";
+        }
+        let task = self.tasks.items[at];
+        match task.work {
+            TaskWork.Completion(asked) => { return self.complete(at, asked); }
+            _ => {}
+        }
         let revision = task.attempt.revision;
         if revision is None {
             if not self.settle(task.attempt, now) {
-                self.start_again(now);
+                self.start_again(at, now);
             }
             return "settle";
         }
@@ -344,7 +353,7 @@ impl Session {
             return "nothing";
         }
         if revision != self.jobs.revision {
-            self.start_again(now);
+            self.start_again(at, now);
             return "start again";
         }
         # The task gives it up when it is answered.
@@ -352,33 +361,49 @@ impl Session {
         let said = asked.stage();
         match asked.step(self.world(), document, task.position, self.root_for(document)) {
             Progress.Going => {}
-            Progress.Ready => { self.deliver(asked, document, now); }
-            Progress.Failed(why) => { self.refuse(why, now); }
+            Progress.Ready => { self.deliver(at, asked, document, now); }
+            Progress.Failed(why) => { self.refuse(at, why, now); }
         }
         return f"{said}, {asked.cost()}";
     }
 
-    # Answers the first task, which is about `document`, if what it was told is still right.
-    fn deliver(self, asked: TaskWork, document: Document, now: int) {
+    # Answers the task `at`, which asks what can be written somewhere. It reads the files itself,
+    # so it does not matter what the last checks have found.
+    fn complete(self, at: int, asked: Completion) -> str {
+        let task = self.tasks.items[at];
+        let document = self.docs.by_uri.get(task.uri);
+        if document is None {
+            # As in `step_task`.
+            self.drop_tasks();
+            return "nothing";
+        }
+        let out = Answer.new(protocol.begin_result(task.id), answer.MAX_ANSWER);
+        let effort = asked.write(out, self.world(), document, task.position, self.root_for(document));
+        self.send(at, out);
+        return f"completion, {effort.text()}";
+    }
+
+    # Answers the task `at`, which is about `document`, if what it was told is still right.
+    fn deliver(self, at: int, asked: TaskWork, document: Document, now: int) {
         let look = self.fresh_look();
         if look is None {
-            self.start_again(now);
+            self.start_again(at, now);
             return;
         }
-        let out = Answer.new(protocol.begin_result(self.tasks.items[0].id), answer.MAX_ANSWER);
+        let out = Answer.new(protocol.begin_result(self.tasks.items[at].id), answer.MAX_ANSWER);
         let obstacle = asked.write(out, self.world(), document, look.inodes);
         if obstacle is None {
-            self.send(out);
+            self.send(at, out);
             return;
         }
-        self.tasks.fail(0, protocol.REQUEST_FAILED, obstacle.why, self.outbox);
+        self.tasks.fail(at, protocol.REQUEST_FAILED, obstacle.why, self.outbox);
         if obstacle.has_moved {
             # Somebody would have told, if the client had known.
             self.rescan(now);
         }
     }
 
-    # What the first task can know, which stands still as long as the task does not start again.
+    # What a task can know, which stands still as long as the task does not start again.
     pub fn world(self) -> World {
         return World(
             docs=self.docs,
@@ -404,21 +429,21 @@ impl Session {
         return look;
     }
 
-    # Answers the first task with `out`, unless that is too long.
-    fn send(self, out: Answer) {
+    # Answers the task `at` with `out`, unless that is too long.
+    fn send(self, at: int, out: Answer) {
         if out.is_over() {
-            self.tasks.fail(0, protocol.REQUEST_FAILED, answer.TOO_LARGE, self.outbox);
+            self.tasks.fail(at, protocol.REQUEST_FAILED, answer.TOO_LARGE, self.outbox);
         } else {
-            self.tasks.finish(0, protocol.finish(out.w), self.outbox);
+            self.tasks.finish(at, protocol.finish(out.w), self.outbox);
         }
     }
 
-    # Answers the first task with an error, if the reason is still right.
-    fn refuse(self, why: str, now: int) {
+    # Answers the task `at` with an error, if the reason is still right.
+    fn refuse(self, at: int, why: str, now: int) {
         if self.fresh_look() is None {
-            self.start_again(now);
+            self.start_again(at, now);
         } else {
-            self.tasks.fail(0, protocol.REQUEST_FAILED, why, self.outbox);
+            self.tasks.fail(at, protocol.REQUEST_FAILED, why, self.outbox);
         }
     }
 
@@ -451,12 +476,12 @@ impl Session {
         return True;
     }
 
-    # Lets the first task start again, or give up. Something has changed that nobody has told.
-    fn start_again(self, now: int) {
-        let task = self.tasks.items[0];
+    # Lets the task `at` start again, or give up. Something has changed that nobody has told.
+    fn start_again(self, at: int, now: int) {
+        let task = self.tasks.items[at];
         if task.attempt.number == tasks.MAX_ATTEMPTS {
             let why = "files keep changing on disk; try again";
-            self.tasks.fail(0, protocol.REQUEST_FAILED, why, self.outbox);
+            self.tasks.fail(at, protocol.REQUEST_FAILED, why, self.outbox);
             return;
         }
         let look = Look.new(self.docs, self.ledger, self.answers, self.std_sources);

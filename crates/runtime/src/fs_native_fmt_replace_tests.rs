@@ -808,3 +808,6 @@ mod list_tests;
 
 #[path = "fs_native_fmt_probe_tests.rs"]
 mod probe_tests;
+
+#[path = "fs_native_fmt_capped_tests.rs"]
+mod capped_tests;

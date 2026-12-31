@@ -503,7 +503,7 @@ fn if_owned(of: str, name: str) -> str {
 }
 
 # What makes values of the type `ty`, without what they are made of.
-fn kind_name(types: TypeArena, ty: int) -> str {
+pub fn kind_name(types: TypeArena, ty: int) -> str {
     match types.get(ty) {
         TypeKind.List(_) => { return "list"; }
         TypeKind.Dict(_, _) => { return "dict"; }
@@ -722,7 +722,7 @@ fn undeclared(c: Checker, index: QueryIndex, name: str, key: str) -> int | None 
     if key == UNRESOLVED {
         return None;
     } else if exprs_names.is_builtin(name) {
-        detail = builtin_signature(name);
+        detail = builtin_members.signature_of(name);
     } else if BuiltinTrait.from_name(name) is not None {
         detail = f"trait {name}";
     }
@@ -743,6 +743,11 @@ fn std_symbol(index: QueryIndex, func: StdFn) -> int {
     if known is not None {
         return known;
     }
+    return built_in(index, name, std_signature(func, name, 0));
+}
+
+# What `func` takes, but for the first `skipped`, and returns, as if it was declared as `name`.
+pub fn std_signature(func: StdFn, name: str, skipped: int) -> str {
     let types = TypeArena.new();
     let (params, ret) = std_sigs.signature(types, func);
     let names = [types.name(param) for param in params];
@@ -750,29 +755,7 @@ fn std_symbol(index: QueryIndex, func: StdFn) -> int {
     if either is not None {
         names[either] = "bytes | str";
     }
-    let listed = ", ".join(names);
+    let listed = ", ".join([names[i] for i in range(skipped, len(names))]);
     let result = if ret == types_defs.TYPE_UNIT { "" } else { f" -> {types.name(ret)}" };
-    return built_in(index, name, f"fn {name}({listed}){result}");
-}
-
-# What a builtin function takes and returns. `T` is any type that it is defined for.
-fn builtin_signature(name: str) -> str | None {
-    match name {
-        "print" | "eprint" => { return f"fn {name}(value: T, ...)"; }
-        "len" => { return "fn len(value: T) -> int"; }
-        "range" => { return "fn range(start: int = 0, stop: int, step: int = 1)"; }
-        "float" | "int" => { return f"fn {name}(value: T) -> {name}"; }
-        "str" | "repr" => { return f"fn {name}(value: T) -> str"; }
-        "hash" => { return "fn hash(value: T) -> int"; }
-        "abs" => { return "fn abs(value: T) -> T"; }
-        "min" | "max" => { return f"fn {name}(a: T, b: T) -> T"; }
-        "sorted" => { return "fn sorted(items: list<T>) -> list<T>"; }
-        "ord" => { return "fn ord(s: str) -> int"; }
-        "chr" => { return "fn chr(n: int) -> str"; }
-        "bytes" => { return "fn bytes() -> bytes"; }
-        "set" => { return "fn set() -> set<T>"; }
-        "dict" => { return "fn dict() -> dict<K, V>"; }
-        "panic" => { return "fn panic(msg: str)"; }
-        _ => { return None; }
-    }
+    return f"fn {name}({listed}){result}";
 }
